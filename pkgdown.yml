@@ -1,0 +1,15 @@
+pandoc: 3.8.3
+pkgdown: 2.2.1
+pkgdown_sha: ~
+articles:
+  articles/choose-what-to-show: choose-what-to-show.html
+  articles/coming-from-torchview: coming-from-torchview.html
+  articles/get-started: get-started.html
+  articles/inputs-and-devices: inputs-and-devices.html
+  articles/real-models: real-models.html
+  articles/save-and-share: save-and-share.html
+  articles/unexpected-graphs: unexpected-graphs.html
+last_built: 2026-12-24T03:41Z
+urls:
+  reference: https://athospd.github.io/torchviewr/reference
+  article: https://athospd.github.io/torchviewr/articles
