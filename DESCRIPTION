@@ -13,7 +13,8 @@ Description: Draws the graph of a 'torch' model from one forward pass: its
 License: MIT + file LICENSE
 Copyright: See the file inst/COPYRIGHTS for 'torchview' and the other
     projects that this package builds on.
-URL: https://github.com/Athospd/torchviewr
+URL: https://athospd.github.io/torchviewr/,
+    https://github.com/Athospd/torchviewr
 BugReports: https://github.com/Athospd/torchviewr/issues
 Encoding: UTF-8
 Language: en-GB
