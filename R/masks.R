@@ -58,13 +58,12 @@ mask_for <- function(recorder, env) {
     mask <- mask_of_search(recorder, env)
     recorder$masks[[rlang::obj_address(env)]] <- mask
   } else if (isNamespace(env)) {
-    imports <- parent.env(env)
-    base <- mask_of_search(recorder, parent.env(imports), hide = ls(baseenv()))
-    parent <- new_mask(recorder, imports, base)
-    mask_constants(recorder, parent, imports)
-    mask <- new_mask(recorder, env, parent)
+    # R looks in base before it looks in the attached packages.
+    search <- mask_of_search(recorder, env, hide = ls(baseenv()))
+    imports <- new_mask(recorder, parent.env(env), search)
+    mask_constants(recorder, imports, parent.env(env))
+    mask <- new_mask(recorder, env, imports)
     mask_constants(recorder, mask, env)
-    mask_methods(recorder, mask)
   } else {
     mask <- new_mask(recorder, env, mask_for(recorder, parent.env(env)))
     mask_variables(recorder, mask, env)
@@ -72,20 +71,9 @@ mask_for <- function(recorder, env) {
   mask
 }
 
-# R looks for a method as for a name, but only up to a package's namespace or
-# another environment with a .packageName, such as that of a package's tests.
-# Then it takes the registered one, which is torch's own.
-mask_methods <- function(recorder, mask) {
-  here <- ls(mask, all.names = TRUE)
-  methods <- names(recorder$methods)
-  methods <- setdiff(grep("[.]torch_tensor$", methods, value = TRUE), here)
-  if (".packageName" %in% here) {
-    list2env(recorder$methods[methods], envir = mask)
-  }
-}
-
 # The end of a chain of masks: torch's functions, and those of other attached
-# packages that use it. After them comes what R would look in without a mask.
+# packages that use it. After them comes a real environment, `parent`: the
+# user's, or the namespace of the package, as R looks no further for a method.
 mask_of_search <- function(recorder, parent, hide = character()) {
   mask <- new.env(parent = parent)
   attr(mask, "torchviewr_mask") <- parent
@@ -109,10 +97,15 @@ is_loaded_with_torch <- function(recorder, package) {
   package %in% loadedNamespaces() && uses_torch(recorder, package)
 }
 
+# With this name, R would take a mask for a package's namespace: it wouldn't
+# find the methods after it, and would be slow to compile what it runs.
+package_mark <- ".packageName"
+
 # Those of a package, which don't change. The twin of one is made when its name
 # is used: few are.
 mask_constants <- function(recorder, mask, env) {
-  for (name in ls(env, all.names = TRUE, sorted = FALSE)) {
+  names <- ls(env, all.names = TRUE, sorted = FALSE)
+  for (name in setdiff(names, package_mark)) {
     mask_constant(recorder, mask, name, env)
   }
 }
@@ -129,18 +122,16 @@ mask_constant <- function(recorder, mask, name, env) {
 # The user's, which the model can also change. Not looked at before the model
 # uses them: R may not have evaluated one yet, and one may be large.
 mask_variables <- function(recorder, mask, env) {
-  names <- ls(env, all.names = TRUE, sorted = FALSE)
+  names <- setdiff(ls(env, all.names = TRUE, sorted = FALSE), package_mark)
   if ("..." %in% names) {
     list2env(mget("...", envir = env), envir = mask)
   }
   for (name in setdiff(names, "...")) {
     mask_variable(recorder, mask, name, env)
   }
-  mask_methods(recorder, mask)
-  hidden <- setdiff(ls(mask, all.names = TRUE), names)
   recorder$variables <- c(
     recorder$variables,
-    list(list(mask = mask, env = env, names = names, hidden = hidden))
+    list(list(mask = mask, env = env, names = names))
   )
   if (environmentIsLocked(env)) {
     lockEnvironment(mask)
@@ -172,7 +163,7 @@ mask_variable <- function(recorder, mask, name, env) {
 unmask_variables <- function(recorder) {
   for (masked in recorder$variables) {
     now <- ls(masked$mask, all.names = TRUE)
-    for (name in setdiff(now, c(masked$names, masked$hidden))) {
+    for (name in setdiff(now, masked$names)) {
       assign(name, untwin(masked$mask[[name]]), envir = masked$env)
     }
     gone <- intersect(
