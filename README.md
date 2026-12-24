@@ -4,7 +4,8 @@ torchviewr draws the graph of a [torch](https://torch.mlverse.org/) model from
 one forward pass: its modules, the functions it calls, its tensors and their
 shapes. It is a port of the Python package
 [torchview](https://github.com/mert-kurttutan/torchview), and gives the same
-graph for the same model.
+graph for the same model. Its site, <https://athospd.github.io/torchviewr/>, has
+the articles and the reference.
 
 **Early stage**, and not on CRAN.
 

@@ -13,6 +13,7 @@ Draws the graph of a 'torch' model from one forward pass: its modules, the funct
 \seealso{
 Useful links:
 \itemize{
+  \item \url{https://athospd.github.io/torchviewr/}
   \item \url{https://github.com/Athospd/torchviewr}
   \item Report bugs at \url{https://github.com/Athospd/torchviewr/issues}
 }

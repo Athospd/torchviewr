@@ -1,5 +1,4 @@
-# Not published yet: build it with pkgdown::build_site(), and open
-# _site/index.html. A url and a deploy workflow come with the public repository.
+url: https://athospd.github.io/torchviewr/
 
 # Not docs/: it holds the ADRs (docs/adr), and a clean build would empty it.
 destination: _site
