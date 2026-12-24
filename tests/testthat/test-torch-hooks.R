@@ -691,6 +691,10 @@ test_that("functions and tensors in an environment are followed", {
       x + self$kept$tensor
     }
   )
+  # The tensor is there from a run without a drawing, or from a drawing.
+  model <- Keeps()
+  model(torch_ones(3))
+  expect_no_warning(draw_graph(model, input_size = 3))
   model <- Keeps()
   expect_no_warning(draw_graph(model, input_size = 3))
   expect_s3_class(model$kept$tensor, "torch_tensor")
