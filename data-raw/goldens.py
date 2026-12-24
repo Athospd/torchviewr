@@ -60,6 +60,19 @@ class LSTMNet(m.LSTMNet):
         self.encoder = LSTM(300, 512, num_layers=2)
 
 
+layers_outside = nn.Sequential(nn.Linear(4, 4), nn.ReLU())
+
+
+class LayersOutside(nn.Module):
+    """Uses layers that are in a variable, not in the model"""
+    def __init__(self):
+        super().__init__()
+        self.inside = nn.Linear(4, 4)
+
+    def forward(self, x):
+        return layers_outside(self.inside(x)) + 1
+
+
 class Tower(nn.Module):
     """Tower without LazyLinear, which R doesn't have"""
     def __init__(self, length):
@@ -425,6 +438,7 @@ CASES = {
     "mlp_left_to_right": (m.MLP, dict(input_size=(1, 128), graph_name="MLP", graph_dir="LR")),
     "mlp_not_strict": (m.MLP, dict(input_size=(1, 128), graph_name="not strict", strict=False)),
     "output_reused": (m.OutputReused, dict(input_size=[(1, 128), (1, 2), (1, 2), (1, 64)], graph_name="OutputReused", expand_nested=True)),
+    "layers_outside": (LayersOutside, dict(input_size=(1, 4), expand_nested=True)),
     "input_not_used": (m.InputNotUsed, dict(input_size=[(1, 128), (1, 2), (1, 2), (1, 64)], graph_name="OutputNotUsed", expand_nested=True)),
     "lstm": (m.LSTMNet, dict(input_size=(1, 100), graph_name="LSTM", dtypes=[torch.long])),
     "lstm_explicit": (LSTMNet, dict(input_size=(1, 100), dtypes=[torch.long], **EXPLICIT)),

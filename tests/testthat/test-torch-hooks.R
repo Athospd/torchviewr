@@ -7,13 +7,14 @@ source(test_path("fixtures", "models.R"), local = TRUE)
 
 test_that("torch still has the internals the hooks replace", {
   internals <- asNamespace("torch")
-  expect_true(is.function(internals$find_method.default))
-  expect_true(is.function(internals$create_nn_module_callable))
+  expect_true(is.function(internals$`$.R7`))
+  expect_true(is.function(internals$call_c_function))
+  expect_true(is.function(internals$call_torch_function))
+  expect_true(is.function(environment(internals$Normal$new)$.new))
   expect_named(internals$rnn_impls_, c("RNN_RELU", "RNN_TANH", "LSTM", "GRU"))
   expect_setequal(names(internals$.d), c(":", "N", "newaxis", ".."))
-  s3 <- get(".__S3MethodsTable__.", baseenv())
   expect_contains(
-    ls(s3, all.names = TRUE),
+    ls(internals, all.names = TRUE),
     paste0(c(names(operator_labels), "["), ".torch_tensor")
   )
   expect_contains(
@@ -39,8 +40,23 @@ bindings <- function() {
   )
 }
 
-test_that("torch is as it was after a graph, and after an error", {
+test_that("torch isn't changed, not even while the model runs", {
   before <- bindings()
+  during <- NULL
+  # From base R, where there is no mask
+  look <- function() during <<- bindings()
+  environment(look) <- list2env(
+    list(bindings = bindings, before = before, during = NULL),
+    parent = baseenv()
+  )
+  look <- compiler::cmpfun(look)
+  model <- nn_module("Looks", forward = function(x) {
+    look()
+    torch_relu(x + 1)
+  })
+  draw_graph(model(), input_size = 3)
+  expect_identical(environment(look)$during, before)
+
   draw_case("mlp")
   expect_identical(bindings(), before)
   expect_true(bindingIsLocked("torch_relu", asNamespace("torch")))
@@ -412,4 +428,162 @@ test_that("a change that can't be undone doesn't keep the others from it", {
     rlang::obj_address(model$buffers[["0.running_mean"]]),
     rlang::obj_address(mean)
   )
+})
+
+# The names on the graph, in order, with the functions
+drawn_labels <- function(model, input_size = c(3, 3)) {
+  graph <- draw_graph(
+    model,
+    input_size = input_size,
+    device = "cpu",
+    hide_module_functions = FALSE
+  )
+  source <- as.character(graph)
+  labels <- regmatches(
+    source,
+    gregexpr("[a-z_-]+(?=<BR/>)", source, perl = TRUE)
+  )
+  setdiff(labels[[1]], c("input-tensor", "output-tensor"))
+}
+
+# In a field, as torch takes forward() out of the function where it was written
+labels_of <- function(f) {
+  model <- nn_module(
+    "Probe",
+    initialize = function(f) self$f <- f,
+    forward = function(x) self$f(x)
+  )
+  drawn_labels(model(f))
+}
+
+test_that("calls are recorded wherever the model makes them", {
+  helper <- function(x) torch_relu(x)
+  through <- function(x) helper(x)
+  helpers <- list(tanh = \(x) torch_tanh(x))
+  saved <- torch_norm
+  generic <- function(x) UseMethod("generic")
+  generic.default <- function(x) torch_relu(x)
+  Class <- R6::R6Class(public = list(run = \(x) torch_relu(x)))
+  Child <- R6::R6Class(
+    inherit = Class,
+    public = list(run = \(x) torch_tanh(super$run(x)))
+  )
+  Holder <- R6::R6Class(
+    public = list(
+      layer = NULL,
+      initialize = function() self$layer <- nn_linear(3, 3),
+      run = function(x) self$layer(x)
+    )
+  )
+  object <- Child$new()
+  holder <- Holder$new()
+  layer <- holder$layer
+
+  expect_identical(labels_of(\(x) through(x)), "relu")
+  expect_identical(labels_of(\(x) helpers$tanh(x)), "tanh")
+  expect_identical(labels_of(\(x) saved(x)), "norm")
+  expect_identical(labels_of(\(x) generic(x)), "relu")
+  expect_identical(labels_of(\(x) torch::torch_relu(x)), "relu")
+  expect_identical(labels_of(\(x) torch:::torch_relu(x)), "relu")
+  expect_identical(labels_of(\(x) Reduce(`+`, list(x, x))), "add")
+  expect_identical(labels_of(\(x) do.call("torch_relu", list(x))), "relu")
+  expect_identical(labels_of(\(x) lapply(list(x), torch_relu)[[1]]), "relu")
+  expect_identical(labels_of(\(x) sum(x)), "sum")
+  expect_identical(labels_of(\(x) x[["relu"]]()), "relu")
+  expect_identical(labels_of(\(x) Child$new()$run(x)), c("relu", "tanh"))
+  expect_identical(labels_of(\(x) object$run(x)), c("relu", "tanh"))
+  expect_identical(labels_of(\(x) holder$run(x)), "linear")
+  expect_contains(
+    labels_of(\(x) distr_normal(x, torch_ones(3))$rsample()),
+    c("normal_", "mul", "add")
+  )
+
+  expect_identical(parent.env(object$.__enclos_env__), environment())
+  expect_identical(holder$layer, layer)
+})
+
+test_that("what a module inherits is recorded", {
+  Parent <- nn_module("Parent", forward = \(x) torch_relu(x))
+  Child <- nn_module(
+    "Child",
+    inherit = Parent,
+    forward = \(x) torch_tanh(super$forward(x))
+  )
+  Grandchild <- nn_module(
+    "Grandchild",
+    inherit = Child,
+    forward = \(x) torch_exp(super$forward(x))
+  )
+  expect_identical(drawn_labels(Grandchild()), c("relu", "tanh", "exp"))
+})
+
+test_that("arguments of the function that makes a model are recorded", {
+  make <- function(act, ..., unused) {
+    nn_module("Made", forward = function(x) act(x))()
+  }
+  expect_identical(drawn_labels(make(torch_relu)), "relu")
+  expect_identical(drawn_labels(make(nn_linear(3, 3))), "linear")
+})
+
+test_that("the model can change the variables around it", {
+  state <- list(calls = 0, act = \(x) torch_relu(x))
+  act <- torch_relu
+  forward <- function(x) {
+    state$calls <<- state$calls + 1
+    act <<- torch_tanh
+    act(state$act(x))
+  }
+  expect_identical(labels_of(forward), c("relu", "tanh"))
+  expect_identical(state$calls, 1)
+  expect_identical(environment(state$act), environment())
+  expect_identical(act, torch_tanh)
+})
+
+test_that("a layer outside the model is left as it was", {
+  norm <- nn_batch_norm1d(3)
+  expect_identical(labels_of(\(x) norm(x)), "batch_norm")
+  expect_equal(as.numeric(norm$running_mean), c(0, 0, 0))
+  expect_null(environment(norm)$recorder)
+})
+
+test_that("a drawing made by a model is recorded once", {
+  inner <- nn_module("Inner", forward = \(x) torch_relu(x))()
+  labels <- NULL
+  outer <- labels_of(function(x) {
+    labels <<- drawn_labels(inner)
+    x + 1
+  })
+  expect_identical(labels, "relu")
+  expect_identical(outer, "add")
+})
+
+test_that("a call that can't be recorded is told", {
+  lost <- "may not be complete"
+  expect_warning(labels_of(\(x) lapply(list(x), "[", 1)[[1]]), lost)
+  expect_warning(labels_of(\(x) x + lapply(list(x), "[", 1)[[1]]), lost)
+  expect_warning(labels_of(\(x) asNamespace("torch")$torch_relu(x)), lost)
+  expect_warning(labels_of(\(x) nn_utils_rnn_pad_sequence(list(x, x))), lost)
+})
+
+test_that("tensors that the model has, or can see, aren't taken for lost", {
+  outside <- torch_ones(3)
+  nested <- list(a = list(torch_ones(3)))
+  Holds <- nn_module(
+    "Holds",
+    initialize = function() {
+      self$weight <- nn_parameter(torch_ones(3))
+      self$buffer <- nn_buffer(torch_ones(3))
+      self$field <- list(torch_ones(3))
+    },
+    forward = function(x) {
+      made <- torch_full(3, 1) + torch_tensor(c(1, 2, 3))
+      list(
+        x * self$weight * self$buffer * self$field[[1]] * outside,
+        x * nested$a[[1]] * made,
+        outside,
+        nn_linear(3, 3)(x)
+      )
+    }
+  )
+  expect_no_warning(drawn_labels(Holds()))
 })

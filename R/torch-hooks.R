@@ -1,6 +1,7 @@
 # Everything that reaches into torch's internals (ADR 0001). torch for R has
 # no __torch_function__ and no Module.__call__ to override, so for the length
-# of one forward pass torch's own functions are replaced by recording ones.
+# of one forward pass the model finds recording functions in place of torch's:
+# masks.R puts them there. torch itself is only read.
 # test-torch-hooks.R fails if a torch release moves any of these.
 
 # torchview's orig_name_list. torch_tensor() stands for torch.tensor(), which
@@ -37,13 +38,14 @@ undo_hooks <- function(recorder) {
     )
   }
   recorder$undo <- list()
+  unmask_objects(recorder)
   # The model may keep a hooked function or module, which now only runs.
   recorder$busy <- TRUE
   recorder$context <- NULL
   if (length(failed)) {
     cli::cli_warn(c(
       "Not everything that {.fn draw_graph} changed could be put back: {.field {unique(failed)}}.",
-      i = "Restart R before using torch or the model again."
+      i = "Make the model again before using it."
     ))
   }
 }
@@ -66,18 +68,22 @@ write_what_can_be <- function(change) {
   names(written)[!written]
 }
 
-# Each takes the functions that are there when it runs, so the order matters.
+# What the masks are filled with
 hook_torch <- function(recorder) {
   torch <- asNamespace("torch")
   hook_functions(recorder, torch)
-  hook_saved_functions(recorder, torch)
-  hook_recurrent(recorder, torch)
-  hook_methods(recorder, torch)
-  hook_operators(recorder, torch)
-  hook_new_modules(recorder, torch)
+  methods <- hook_methods(recorder, torch)
+  recorder$operators <- operator_functions(names(operator_labels), methods)
+  recorder$twins <- torch_twins(recorder, torch, methods)
+  # Also sum(x) and the like, which call torch in turn
+  recorder$methods <- c(
+    recorder$twins[grep("[.]torch_tensor$", names(recorder$twins))],
+    masked_colons(recorder)
+  )
+  mask_torch(recorder, mask_for(recorder, torch))
 }
 
-# torch_relu(), nnf_relu(), linalg_norm(), wherever they were copied to
+# torch_relu(), nnf_relu(), linalg_norm()
 hook_functions <- function(recorder, torch) {
   names <- grep("^(torch|nnf|linalg)_", ls(torch), value = TRUE)
   functions <- Filter(
@@ -89,121 +95,136 @@ hook_functions <- function(recorder, torch) {
     functions,
     names(functions)
   )
-  recorder$functions <- list(torch = functions, hooked = hooked)
   # The weights of a layer made in the forward pass aren't a part of it.
   weights <- mget(c("nn_parameter", "nn_buffer"), envir = torch)
-  functions <- c(functions, weights)
-  hooked <- c(hooked, lapply(weights, not_recorded))
-  for (env in c(torch, torch_copies())) {
-    here <- intersect(names(hooked), ls(env))
-    here <- here[vapply(
-      here,
-      \(name) identical(env[[name]], functions[[name]]),
-      logical(1)
-    )]
-    if (length(here)) rebind(recorder, env, hooked[here])
-  }
-}
-
-# Functions the model took from torch beforehand, `act <- torch_relu`, are
-# replaced in the fields of its modules only. From elsewhere, most end here.
-hook_saved_functions <- function(recorder, torch) {
-  call_c_function <- get("call_c_function", torch)
-  rebind(
-    recorder,
-    torch,
-    list(call_c_function = function(fun_name, args, ...) {
-      run <- function() call_c_function(fun_name, args, ...)
-      if (recorder$busy) {
-        run()
-      } else {
-        record_call(recorder, fun_name, paste0("torch_", fun_name), args, run)
-      }
-    })
+  recorder$functions <- list(
+    torch = c(functions, weights),
+    hooked = c(hooked, lapply(weights, not_recorded))
   )
 }
 
-# Recurrent layers call these from a list made when torch was built.
-hook_recurrent <- function(recorder, torch) {
-  rnn <- get("rnn_impls_", torch)
-  rebind(
-    recorder,
-    torch,
-    list(
-      rnn_impls_ = Map(
-        \(f, mode) recording(recorder, f, tolower(mode)),
-        rnn,
-        names(rnn)
-      )
-    )
-  )
-}
-
-# x$view()
+# x + 1, x[i], and x$view()
 hook_methods <- function(recorder, torch) {
-  find_method <- get("find_method.default", torch)
-  rebind(
-    recorder,
-    torch,
-    list(find_method.default = function(self, name) {
-      method <- find_method(self, name)
-      if (
-        recorder$busy || name == "private" || isTRUE(attr(method, "active"))
-      ) {
-        return(method)
-      }
-      # The tensor isn't among the method's arguments, but is its input.
-      recording(recorder, method, name, paste0("$", name), self = list(self))
-    })
+  methods <- mget(
+    paste0(names(operator_labels), ".torch_tensor"),
+    envir = torch
   )
-}
-
-# x + 1, and x[i]. torch's own code finds them in its namespace, any other code
-# in base R's table of S3 methods.
-hook_operators <- function(recorder, torch) {
-  s3 <- get(".__S3MethodsTable__.", baseenv())
-  methods <- mget(paste0(names(operator_labels), ".torch_tensor"), envir = s3)
-  operators <- Map(
+  hooked <- Map(
     \(f, labels) recording(recorder, f, labels, unit_id = NULL),
     methods,
     operator_labels
   )
-  operators[["[.torch_tensor"]] <- hook_index(
+  hooked[["[.torch_tensor"]] <- hook_index(
     recorder,
-    get("[.torch_tensor", s3),
+    get("[.torch_tensor", torch),
     names(get(".d", torch))
   )
-  rebind(recorder, s3, operators)
-  rebind(recorder, torch, operators)
-}
-
-# Modules made during the forward pass
-hook_new_modules <- function(recorder, torch) {
-  callable <- get("create_nn_module_callable", torch)
-  rebind(
-    recorder,
-    torch,
-    list(
-      create_nn_module_callable = function(instance) {
-        hook_module(recorder, callable(instance))
-      }
-    )
-  )
-}
-
-# Where torch's exports were copied to: library(torch), and the imports of
-# the packages that use it
-torch_copies <- function() {
-  imports <- lapply(
-    setdiff(loadedNamespaces(), c("base", "torch")),
-    function(name) {
-      parent.env(asNamespace(name))
+  method_of <- get("$.R7", torch)
+  hooked[["$.torch_tensor"]] <- function(x, name) {
+    if (recorder$busy || name == "private") {
+      return(method_of(x, name))
     }
-  )
-  attached <- if ("package:torch" %in% search()) {
-    list(as.environment("package:torch"))
+    method <- method_of(x, name, call = FALSE)
+    if (isTRUE(attr(method, "active"))) {
+      value <- method()
+      # x$data isn't followed: that is only a loss for a tensor that is.
+      if (is_tensor(value) && !is_recorded(x)) {
+        mark_seen(value)
+      }
+      return(value)
+    }
+    # The tensor isn't among the method's arguments, but is its input.
+    recording(recorder, method, name, paste0("$", name), self = list(x))
   }
-  c(attached, imports)
+  hooked[["[[.torch_tensor"]] <- hooked[["$.torch_tensor"]]
+  hooked
+}
+
+# All of torch's functions, for a mask: the hooked ones, and copies of the
+# others that find the hooked ones. Made once, as each kind of layer needs them.
+torch_twins <- function(recorder, torch, methods) {
+  # The rest call C++, or are data.
+  names <- grep(
+    "^(cpp_|[.]__)",
+    ls(torch, all.names = TRUE, sorted = FALSE),
+    value = TRUE,
+    invert = TRUE
+  )
+  hooked <- c(recorder$functions$hooked, methods)
+  others <- Filter(
+    can_have_twin,
+    mget(setdiff(names, names(hooked)), envir = torch)
+  )
+  mask <- new.env(parent = torch)
+  attr(mask, "torchviewr_mask") <- TRUE
+  recorder$masks[[rlang::obj_address(torch)]] <- mask
+  # Its classes and layers: made in other places
+  plain <- vapply(others, \(x) identical(environment(x), torch), logical(1))
+  recorder$torch_classes <- others[!plain]
+  others <- lapply(others[plain], `environment<-`, mask)
+  others$call_c_function <- hook_c_calls(recorder, torch)
+  # Recurrent layers call these from a list made when torch was built.
+  rnn <- get("rnn_impls_", torch)
+  others$rnn_impls_ <- Map(
+    \(f, mode) recording(recorder, f, tolower(mode)),
+    rnn,
+    names(rnn)
+  )
+  # This one looks for a function by its name in torch's namespace.
+  environment(others$call_torch_function) <- rlang::new_environment(
+    list(getNamespace = \(name) mask),
+    parent = mask
+  )
+  c(hooked, others)
+}
+
+mask_torch <- function(recorder, mask) {
+  list2env(recorder$twins, envir = mask)
+  classes <- recorder$torch_classes
+  for (name in names(classes)) {
+    mask_constant(recorder, mask, name, classes[[name]])
+  }
+}
+
+# A function of torch's, wherever it was found
+torch_twin <- function(recorder, f) {
+  hooked <- hooked_twin(recorder, f)
+  if (!identical(hooked, f)) {
+    return(hooked)
+  }
+  if (identical(f, get("call_torch_function", asNamespace("torch")))) {
+    return(recorder$twins$call_torch_function)
+  }
+  environment(f) <- mask_for(recorder, asNamespace("torch"))
+  f
+}
+
+# Methods taken from a tensor before the drawing are recorded where torch
+# enters C++.
+hook_c_calls <- function(recorder, torch) {
+  call_c_function <- get("call_c_function", torch)
+  function(fun_name, args, ...) {
+    run <- function() call_c_function(fun_name, args, ...)
+    if (recorder$busy) {
+      run()
+    } else {
+      record_call(recorder, fun_name, paste0("torch_", fun_name), args, run)
+    }
+  }
+}
+
+# Modules made during the forward pass. Their initialize() isn't recorded.
+hook_generator <- function(recorder, f) {
+  force(f)
+  hooked <- function(...) {
+    module <- f(...)
+    if (is.null(recorder$context)) {
+      return(module)
+    }
+    hook_outside_module(recorder, module)
+  }
+  attributes(hooked) <- attributes(f)
+  hooked
 }
 
 #' A torch function that records its calls
@@ -241,6 +262,7 @@ recording <- function(recorder, f, label, unit_id = label, self = NULL) {
 # Runs the call, and records it but not the calls it makes in turn
 record_call <- function(recorder, label, unit_id, args, run) {
   input_nodes <- last_nodes(args)
+  check_seen(recorder, args)
   recorder$busy <- TRUE
   on.exit(recorder$busy <- FALSE)
   out <- run()
@@ -252,7 +274,7 @@ not_recorded <- function(f) {
   force(f)
   function(...) {
     tensor <- f(...)
-    clear_stack(tensor)
+    mark_seen(tensor)
     tensor
   }
 }
@@ -322,22 +344,37 @@ hook_index <- function(recorder, f, torch_names) {
 
 # A module is its forward() with a class, so there is no call to intercept:
 # the callables stored in the model are replaced by recording ones.
-hook_module <- function(recorder, module) {
-  instance <- attr(module, "module")
+hook_module <- function(recorder, f) {
+  instance <- attr(f, "module")
   hooked <- function(...) {
     if (is.null(recorder$context)) {
-      return(module(...))
+      return(f(...))
     }
     args <- force_dots(...)
-    record_module(recorder, instance, args, \() module(...))
+    record_module(recorder, instance, args, \() f(...))
   }
-  attributes(hooked) <- attributes(module)
+  attributes(hooked) <- attributes(f)
   hooked
+}
+
+# One that isn't in the model
+hook_outside_module <- function(recorder, module) {
+  recorder$models <- c(recorder$models, module)
+  hook_submodules(recorder, module)
+  hook_module(recorder, module)
 }
 
 hook_submodules <- function(recorder, model) {
   for (instance in module_instances(model)) {
+    address <- rlang::obj_address(instance)
+    if (address %in% recorder$hooked) {
+      next
+    }
+    recorder$hooked <- c(recorder$hooked, address)
     private <- module_private(instance)
+    if (!is_traced(instance)) {
+      mask_object(recorder, instance)
+    }
     # Also when there are none: the forward pass may add some.
     rebind(
       recorder,
@@ -345,8 +382,8 @@ hook_submodules <- function(recorder, model) {
       list(modules_ = hook_modules_in(recorder, private$modules_))
     )
     # Modules in a plain list aren't registered with torch, yet can be called;
-    # so can torch's functions, in a list or not.
-    fields <- Filter(\(x) holds(x, is_hookable), plain_fields(instance))
+    # so can functions, in a list or not.
+    fields <- Filter(\(x) holds(x, can_have_twin), plain_fields(instance))
     if (length(fields)) {
       rebind(
         recorder,
@@ -361,22 +398,12 @@ hook_modules_in <- function(recorder, x) {
   if (torch::is_nn_module(x)) {
     return(hook_module(recorder, x))
   }
-  if (is_torch_function(x)) {
-    return(hooked_twin(recorder, x))
-  }
   if (is_plain_list(x)) {
     x[] <- lapply(x, hook_modules_in, recorder = recorder)
+    return(x)
   }
-  x
+  twin(recorder, x)
 }
-
-is_torch_function <- function(x) {
-  is.function(x) &&
-    !is.object(x) &&
-    identical(environment(x), asNamespace("torch"))
-}
-
-is_hookable <- function(x) torch::is_nn_module(x) || is_torch_function(x)
 
 hooked_twin <- function(recorder, f) {
   same <- Position(\(g) identical(f, g), recorder$functions$torch)

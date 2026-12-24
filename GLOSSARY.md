@@ -39,8 +39,15 @@ What ran inside a module, in order.
 Drawn with one node for all the calls of a module.
 
 **Hook**:
-A function that records its calls, in the place of one of torch's while the
-model runs.
+A function that records its calls, found by the model in place of one of
+torch's while it runs.
+
+**Mask**:
+An environment with the hooks, put in front of another one, so that code finds
+the hooks first.
+
+**Twin**:
+A copy of a function, class or list that finds the hooks. A mask holds twins.
 
 **Reference graph**:
 A graph drawn by torchview itself, which ours must equal.

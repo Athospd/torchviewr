@@ -93,16 +93,13 @@ it gives the same graph.
 }
 \details{
 The model is left as it was: its weights and buffers, their device, and
-whether each module is in training mode. While it runs, torch's functions
-are replaced by ones that record their calls, and put back at the end, also
-after an error.
+whether each module is in training mode. While it runs, the model finds
+functions that record their calls in place of torch's. torch itself isn't
+changed.
 
-A torch function that the model saved beforehand is recorded when it is in a
-field of a module, as in \code{self$act <- torch_relu}. Saved in a variable
-outside the module, a few functions are missed or drawn differently, such as
-\code{torch_norm()} and \code{torch_max()}. A layer kept outside the model is drawn as
-the functions it calls, \code{linear} and not \code{Linear}: keep it in a field of the
-model.
+A few ways to call torch can't be recorded, such as
+\code{asNamespace("torch")$torch_relu(x)} or \code{lapply(xs, "[", 1)}. A warning says
+when the graph may miss something.
 }
 \examples{
 \dontshow{if (torch::torch_is_installed()) withAutoprint(\{ # examplesIf}
