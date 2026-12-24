@@ -16,8 +16,8 @@ line breaks made by [Air](https://posit-dev.github.io/air/):
   [`gsub()`](https://rdrr.io/r/base/grep.html) and
   [`Filter()`](https://rdrr.io/r/base/funprog.html) stay.
 - Pipes only where they help, and without `_`, which needs R 4.2.
-- In `R/torch-hooks.R`, nothing that changes when an argument is
-  evaluated (ADR 0001).
+- In `R/torch-hooks.R` and `R/masks.R`, nothing that changes when an
+  argument is evaluated (ADR 0001).
 - An error message, or a test’s name, can be longer than 80 characters.
 
 ## Tests

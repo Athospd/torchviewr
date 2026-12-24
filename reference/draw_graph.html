@@ -198,15 +198,12 @@ extension <code>.gv</code>.</p></dd>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
     <p>The model is left as it was: its weights and buffers, their device, and
-whether each module is in training mode. While it runs, torch's functions
-are replaced by ones that record their calls, and put back at the end, also
-after an error.</p>
-<p>A torch function that the model saved beforehand is recorded when it is in a
-field of a module, as in <code>self$act &lt;- torch_relu</code>. Saved in a variable
-outside the module, a few functions are missed or drawn differently, such as
-<code><a href="https://torch.mlverse.org/docs/reference/torch_norm.html" class="external-link">torch_norm()</a></code> and <code><a href="https://torch.mlverse.org/docs/reference/torch_max.html" class="external-link">torch_max()</a></code>. A layer kept outside the model is drawn as
-the functions it calls, <code>linear</code> and not <code>Linear</code>: keep it in a field of the
-model.</p>
+whether each module is in training mode. While it runs, the model finds
+functions that record their calls in place of torch's. torch itself isn't
+changed.</p>
+<p>A few ways to call torch can't be recorded, such as
+<code>asNamespace("torch")$torch_relu(x)</code> or <code>lapply(xs, "[", 1)</code>. A warning says
+when the graph may miss something.</p>
     </div>
 
     <div class="section level2">

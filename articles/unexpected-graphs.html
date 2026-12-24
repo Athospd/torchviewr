@@ -160,12 +160,8 @@ default. Try <code>depth = Inf</code>.</li>
 <strong>It is a tensor in between.</strong> Try
 <code>hide_inner_tensors = FALSE</code>.</li>
 <li>
-<strong>The model uses a torch function that was saved
-before</strong>, in a variable outside the model, as in
-<code>norm &lt;- torch_norm</code>. Most are drawn all the same. A few
-are drawn under another name, or not at all, <code><a href="https://torch.mlverse.org/docs/reference/torch_norm.html" class="external-link">torch_norm()</a></code>
-among them. Call the function by its name, or keep it in the model:
-<code>self$norm &lt;- torch_norm</code>.</li>
+<strong>The call couldn’t be recorded.</strong> Then there is a
+warning: see below.</li>
 </ul>
 </div>
 <div class="section level2">
@@ -179,34 +175,26 @@ model uses that input again. Try a larger <code>depth</code>,
 <code>hide_module_functions = FALSE</code>, or both.</p>
 </div>
 <div class="section level2">
-<h2 id="a-layer-is-drawn-as-a-function">A layer is drawn as a function<a class="anchor" aria-label="anchor" href="#a-layer-is-drawn-as-a-function"></a>
+<h2 id="a-warning-says-that-the-graph-may-not-be-complete">A warning says that the graph may not be complete<a class="anchor" aria-label="anchor" href="#a-warning-says-that-the-graph-may-not-be-complete"></a>
 </h2>
-<p>The model uses a layer that isn’t a part of it. Here
-<code>outside</code> is a variable, and its box says
-<code>linear</code>, the function that the layer calls.
-<code>inside</code> is a field, and its box says
-<code>Linear</code>:</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">outside</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://torch.mlverse.org/docs/reference/nn_linear.html" class="external-link">nn_linear</a></span><span class="op">(</span><span class="fl">4</span>, <span class="fl">4</span><span class="op">)</span></span>
-<span><span class="va">Net</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://torch.mlverse.org/docs/reference/nn_module.html" class="external-link">nn_module</a></span><span class="op">(</span></span>
-<span>  <span class="st">"Net"</span>,</span>
-<span>  initialize <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="op">)</span> <span class="op">{</span></span>
-<span>    <span class="va">self</span><span class="op">$</span><span class="va">inside</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://torch.mlverse.org/docs/reference/nn_linear.html" class="external-link">nn_linear</a></span><span class="op">(</span><span class="fl">4</span>, <span class="fl">4</span><span class="op">)</span></span>
-<span>  <span class="op">}</span>,</span>
-<span>  forward <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">x</span><span class="op">)</span> <span class="op">{</span></span>
-<span>    <span class="fu">outside</span><span class="op">(</span><span class="va">self</span><span class="op">$</span><span class="fu">inside</span><span class="op">(</span><span class="va">x</span><span class="op">)</span><span class="op">)</span></span>
-<span>  <span class="op">}</span></span>
-<span><span class="op">)</span></span>
-<span></span>
-<span><span class="fu"><a href="../reference/draw_graph.html">draw_graph</a></span><span class="op">(</span><span class="fu">Net</span><span class="op">(</span><span class="op">)</span>, input_size <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1</span>, <span class="fl">4</span><span class="op">)</span>, device <span class="op">=</span> <span class="st">"cpu"</span><span class="op">)</span></span></code></pre></div>
-<div class="graph" tabindex="0">
-<img src="unexpected-graphs_files/figure-html/outside-1.svg" alt="The input goes to a Linear layer, then to a function called linear, then to the output">
-</div>
-<p>A block of several layers loses its box and its name in the same way.
-Keep the layer in the model, with
-<code>self$outside &lt;- outside</code> in <code>initialize()</code>.
-That also makes its weights a part of the model, so that they are
-trained and saved with it.</p>
+<p>The model got a tensor from a call that <code><a href="../reference/draw_graph.html">draw_graph()</a></code>
+couldn’t record. What that call did isn’t drawn, and sometimes what
+comes after it isn’t either. It happens when torch is called in a way
+that the model’s own code doesn’t show:</p>
+<ul>
+<li>
+<code>lapply(xs, "[", 1)</code>: write
+<code>lapply(xs, function(x) x[1])</code>.</li>
+<li>
+<code>asNamespace("torch")$torch_relu(x)</code>: write
+<code>torch_relu(x)</code>.</li>
+<li>
+<code>eval(code, globalenv())</code>: call a function instead.</li>
+<li>A few functions, such as <code><a href="https://torch.mlverse.org/docs/reference/nn_utils_rnn_pad_sequence.html" class="external-link">nn_utils_rnn_pad_sequence()</a></code>,
+always.</li>
+<li>A function of a package that uses torch without saying so in its
+<code>DESCRIPTION</code>.</li>
+</ul>
 </div>
 <div class="section level2">
 <h2 id="the-names-arent-mine">The names aren’t mine<a class="anchor" aria-label="anchor" href="#the-names-arent-mine"></a>
@@ -223,7 +211,7 @@ of <code><a href="https://torch.mlverse.org/docs/reference/nn_module.html" class
 <p>A model made by <code><a href="https://torch.mlverse.org/docs/reference/jit_trace.html" class="external-link">jit_trace()</a></code> is refused, also when it is
 a part of another. It no longer has the layers that a graph would show.
 Draw the model it was made from. If your model uses one from a variable
-outside it, there is no error, but the graph stops there.</p>
+outside it, there is only a warning, and the graph stops there.</p>
 </div>
 <div class="section level2">
 <h2 id="the-text-is-too-small">The text is too small<a class="anchor" aria-label="anchor" href="#the-text-is-too-small"></a>
