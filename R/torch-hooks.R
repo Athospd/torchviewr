@@ -42,6 +42,7 @@ undo_hooks <- function(recorder) {
   # The model may keep a hooked function or module, which now only runs.
   recorder$busy <- TRUE
   recorder$context <- NULL
+  unmask_variables(recorder)
   if (length(failed)) {
     cli::cli_warn(c(
       "Not everything that {.fn draw_graph} changed could be put back: {.field {unique(failed)}}.",
@@ -80,7 +81,10 @@ hook_torch <- function(recorder) {
     recorder$twins[grep("[.]torch_tensor$", names(recorder$twins))],
     masked_colons(recorder)
   )
-  mask_torch(recorder, mask_for(recorder, torch))
+  list2env(
+    c(recorder$operators, recorder$twins, recorder$methods),
+    envir = mask_for(recorder, torch)
+  )
 }
 
 # torch_relu(), nnf_relu(), linalg_norm()
@@ -152,15 +156,15 @@ torch_twins <- function(recorder, torch, methods) {
   )
   hooked <- c(recorder$functions$hooked, methods)
   others <- Filter(
-    can_have_twin,
+    \(x) can_have_twin(x) && !is_plain_env(x),
     mget(setdiff(names, names(hooked)), envir = torch)
   )
-  mask <- new.env(parent = torch)
-  attr(mask, "torchviewr_mask") <- TRUE
-  recorder$masks[[rlang::obj_address(torch)]] <- mask
-  # Its classes and layers: made in other places
+  mask <- new_mask(recorder, torch, parent = torch)
+  # Its classes and layers were made in other places.
   plain <- vapply(others, \(x) identical(environment(x), torch), logical(1))
-  recorder$torch_classes <- others[!plain]
+  for (name in names(others)[!plain]) {
+    mask_constant(recorder, mask, name, torch)
+  }
   others <- lapply(others[plain], `environment<-`, mask)
   others$call_c_function <- hook_c_calls(recorder, torch)
   # Recurrent layers call these from a list made when torch was built.
@@ -176,14 +180,6 @@ torch_twins <- function(recorder, torch, methods) {
     parent = mask
   )
   c(hooked, others)
-}
-
-mask_torch <- function(recorder, mask) {
-  list2env(recorder$twins, envir = mask)
-  classes <- recorder$torch_classes
-  for (name in names(classes)) {
-    mask_constant(recorder, mask, name, classes[[name]])
-  }
 }
 
 # A function of torch's, wherever it was found
@@ -447,12 +443,14 @@ plain_fields <- function(instance) {
   mget(fields, envir = instance)
 }
 
-# Whether x, or an item of it, at any depth, passes the test
+# Whether x, or an item of it, at any depth, passes the test. No test is passed
+# by data, of which there can be much.
 holds <- function(x, test) {
   if (test(x)) {
     return(TRUE)
   }
-  is_plain_list(x) && some(x, holds, test = test)
+  is_plain_list(x) &&
+    some(x[vapply(x, is.recursive, logical(1))], holds, test = test)
 }
 
 #' Notes the state of the model, for undo_hooks()

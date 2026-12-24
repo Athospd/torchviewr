@@ -587,3 +587,121 @@ test_that("tensors that the model has, or can see, aren't taken for lost", {
   )
   expect_no_warning(drawn_labels(Holds()))
 })
+
+test_that("code that looks into environments finds what is there", {
+  x <- torch_ones(3)
+  make <- function(...) {
+    n <- 2
+    calls <- 0
+    old <- 1
+    function(x, look) {
+      me <- parent.env(environment())
+      found <- switch(
+        look,
+        read = me$n,
+        write = {
+          assign("calls", calls + 1, envir = me)
+          me$calls
+        },
+        add = {
+          assign("added", 7, envir = me)
+          added
+        },
+        remove = {
+          rm("old", envir = me)
+          exists("old", envir = me, inherits = FALSE)
+        },
+        names = ls(me),
+        exists = c(
+          exists("n", envir = me, inherits = FALSE),
+          exists("torch_relu", envir = me, inherits = FALSE)
+        ),
+        values = mget(c("calls", "n"), envir = me),
+        dots = ..1
+      )
+      list(found, torch_relu(x))
+    }
+  }
+  # What the model finds, and what it leaves
+  run <- function(look, call) {
+    f <- make(3)
+    found <- NULL
+    model <- nn_module(
+      "Looks",
+      initialize = function(f) self$f <- f,
+      forward = function(x) self$f(x)
+    )(function(x) {
+      out <- f(x, look)
+      found <<- list(out[[1]], environment(f)$n, sort(ls(environment(f))))
+      environment(f)$n <- 5
+      out[[2]]
+    })
+    call(model, x)
+    variables <- setdiff(ls(environment(f)), "...")
+    c(found, mget(variables, envir = environment(f)))
+  }
+  for (look in c(
+    "read",
+    "write",
+    "add",
+    "remove",
+    "names",
+    "exists",
+    "values",
+    "dots"
+  )) {
+    plain <- run(look, \(model, x) model(x))
+    expect_identical(plain$n, 5)
+    expect_identical(run(look, draw_graph), plain, label = look)
+  }
+})
+
+test_that("functions and tensors in an environment are followed", {
+  acts <- new.env(parent = emptyenv())
+  acts$relu <- torch_relu
+  acts$layer <- nn_linear(3, 3)
+  acts$nested <- list(new.env())
+  acts$nested[[1]]$tanh <- \(x) torch_tanh(x)
+  acts$itself <- acts
+  before <- as.list(acts)
+
+  expect_identical(labels_of(\(x) acts$relu(x)), "relu")
+  expect_identical(labels_of(\(x) acts$layer(x)), "linear")
+  expect_identical(labels_of(\(x) acts$nested[[1]]$tanh(x)), "tanh")
+  expect_identical(labels_of(\(x) acts$itself$relu(x)), "relu")
+  expect_identical(as.list(acts), before)
+
+  Keeps <- nn_module(
+    "Keeps",
+    initialize = function() self$kept <- new.env(),
+    forward = function(x) {
+      if (is.null(self$kept$tensor)) {
+        self$kept$tensor <- torch_ones(3)
+      }
+      x + self$kept$tensor
+    }
+  )
+  model <- Keeps()
+  expect_no_warning(draw_graph(model, input_size = 3))
+  expect_s3_class(model$kept$tensor, "torch_tensor")
+  expect_no_warning(draw_graph(model, input_size = 3))
+})
+
+test_that("the model can't add to an environment that is locked", {
+  locked <- rlang::env(n = 1)
+  lockEnvironment(locked)
+  expect_error(labels_of(function(x) {
+    locked$added <- 1
+    torch_relu(x)
+  }))
+  expect_identical(labels_of(\(x) x * locked$n), "mul")
+  expect_named(locked, "n")
+})
+
+test_that("a variable that the model doesn't use isn't looked at", {
+  looked <- 0
+  makeActiveBinding("large", \() looked <<- looked + 1, environment())
+  delayedAssign("later", looked <<- looked + 1)
+  expect_identical(labels_of(\(x) torch_relu(x)), "relu")
+  expect_identical(looked, 0)
+})

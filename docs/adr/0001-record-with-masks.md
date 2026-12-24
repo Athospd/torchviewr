@@ -8,16 +8,15 @@ on it, so calling one passes through no code of torch's.
 
 R looks a name up in the environment of the code that uses it, then in that
 one's parent, and so on up to the packages; the method of an operator too. So
-for one forward pass, each module of the model gets a **mask** as the parent of
-its own environment: an environment with functions that record their calls,
-whose parent is the old one. The model finds them before torch's. The masks are
-taken away on exit, also after an error.
+for one forward pass, each environment that the model's code sees gets a
+**mask**, and the masks form a chain as the environments do. A mask shows the
+variables of its own environment, and only those. The last one has torch's
+functions, as functions that record their calls: the model finds them before
+torch's. The masks are taken away on exit, also after an error.
 
-What the model calls has to find them too. So a mask also holds a **twin** of
-every function, class and layer that can be seen from there and may use torch:
-those of the user's, of packages that use torch, and torch's own. A twin is a
-copy with a mask of its own, made when it is first used. The originals stay as
-they are.
+What the model calls has to find them too. So a mask shows a function, a class,
+a layer or an environment as its **twin**, if it may use torch: a copy that sees
+masks, made when it is first used. The originals stay as they are.
 
 `R/masks.R` has the masks, `R/torch-hooks.R` the functions in them, and all
 that depends on torch's internals.
@@ -46,21 +45,27 @@ that depends on torch's internals.
   for, as in `asNamespace("torch")$torch_relu`; and when code runs in the global
   environment, with `eval()`. Such a call must not be lost in silence: every
   recorded call marks the tensors it returns, and `check_seen()` warns about a
-  tensor without a mark that isn't in the model or in a variable.
+  tensor without a mark that isn't in the model or in a variable that it read.
 - That warning can be wrong, for a tensor that comes from a package that
   doesn't say it uses torch. So it says that the graph *may* not be complete.
 - The user's own things that hold something with a twin are changed for the
   length of the pass, and put back: the fields of the modules, and of R6 objects
   that the model uses, whose environments also get a mask.
-- `<<-` on a variable with a twin goes through to the variable.
+- Code can look into environments, as in `environment(f)$n`, and must find
+  there what it finds without a drawing. So a mask has every variable of its
+  environment, and nothing more. The user's are read and written through it; the
+  ones that the model adds or removes are added or removed at the end.
+- Two things can still be told apart: a mask isn't `identical()` to its
+  environment, and code that gets to the environment in another way, as with
+  `globalenv()`, sees a variable that the model added only at the end.
 - R evaluates arguments when first used. In `nnf_relu(conv(x))`, and so in
   every pipe, `conv()` would run inside `nnf_relu()` and be missed, so the
   hooks evaluate arguments first.
 - Except in `x[i]`: torch reads the code between the brackets, and an argument
   already evaluated gives **wrong values**, not an error. A test compares what
   a model computes with and without the hooks; add to it with every new hook.
-- A variable that R hasn't evaluated yet, such as an argument not used so far,
-  isn't looked at before the model uses it: that could run code of the user's.
+- A variable isn't looked at before the model uses it. R may not have evaluated
+  it yet, so that could run code of the user's, and a large list takes long.
 - `initialize()` of a layer made in the forward pass isn't recorded.
 - A torch release can move the internals that are read. A test names each of
   them.
