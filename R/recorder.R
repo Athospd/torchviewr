@@ -12,13 +12,14 @@ new_recorder <- function(root) {
   recorder$busy <- FALSE
   recorder$undo <- list()
   recorder$masks <- new.env(parent = emptyenv())
+  recorder$variables <- list()
   recorder$uses_torch <- list()
   # The model, and the modules it makes while it runs
   recorder$models <- list()
   # The addresses of the modules with hooks
   recorder$hooked <- character()
   # The addresses of the tensors that were there before
-  recorder$constants <- character()
+  recorder$constants <- new.env(parent = emptyenv())
   recorder$lost <- FALSE
   structure(recorder, class = "torchviewr_recorder")
 }
@@ -67,7 +68,10 @@ tensors_in <- function(x) {
   if (!is.list(x)) {
     return(list())
   }
-  do.call(c, c(list(list()), lapply(unname(unclass(x)), tensors_in)))
+  x <- unname(unclass(x))
+  # Data, of which there can be much
+  x <- x[!vapply(x, is.atomic, logical(1))]
+  do.call(c, c(list(list()), lapply(x, tensors_in)))
 }
 
 recorded_in <- function(x) Filter(is_recorded, tensors_in(x))
@@ -247,28 +251,30 @@ record_creation <- function(recorder, tensor) {
 #' Notes when a tensor comes from a call that wasn't recorded
 #'
 #' Every recorded call marks what it returns. Other tensors are the model's own,
-#' or in a variable it can reach; else the graph may have lost its way.
+#' or in a variable that it read; else the graph may have lost its way.
 #' @noRd
 check_seen <- function(recorder, x) {
   if (recorder$lost) {
     return(invisible())
   }
   unmarked <- function(tensor) is.null(attr(tensor, stack_attribute))
-  found <- addresses(Filter(unmarked, tensors_in(x)))
-  if (!all(found %in% recorder$constants)) {
-    recorder$constants <- addresses(constants(recorder))
-    recorder$lost <- !all(found %in% recorder$constants)
+  tensors <- Filter(unmarked, tensors_in(x))
+  known <- function() all(addresses(tensors) %in% names(recorder$constants))
+  if (!known()) {
+    for (instance in unlist(lapply(recorder$models, module_instances))) {
+      private <- module_private(instance)
+      add_constants(
+        recorder,
+        mget(c("parameters_", "buffers_"), envir = private)
+      )
+      add_constants(recorder, plain_fields(instance))
+    }
+    recorder$lost <- !known()
   }
 }
 
-constants <- function(recorder) {
-  instances <- lapply(recorder$models, module_instances)
-  own <- lapply(do.call(c, instances), function(instance) {
-    private <- module_private(instance)
-    tensors_in(c(
-      mget(c("parameters_", "buffers_"), envir = private),
-      plain_fields(instance)
-    ))
-  })
-  c(do.call(c, own), tensors_in(variables_seen(recorder)))
+add_constants <- function(recorder, x) {
+  for (address in addresses(tensors_in(x))) {
+    recorder$constants[[address]] <- TRUE
+  }
 }

@@ -1,10 +1,11 @@
 # Puts the recording functions where the model finds them before torch's own
 # (ADR 0001). R looks a name up in the environment of the code that uses it,
 # then in that one's parent, and so on; and the methods of an operator too.
-# So each module of the model gets, as the parent of its own environment, a
-# mask: an environment with the recording functions, whose parent is the old
-# one. A function of the user's or of a package that a mask's code can reach is
-# there as a copy, with a mask of its own. Nothing outside the model changes.
+# Each environment that the model's code sees gets a mask, which shows the same
+# variables: a function or a layer as its twin, which records. The parent of a
+# mask is the mask of the environment's parent, and the last one has torch's
+# functions. So code that looks into its environments finds what is there
+# without a drawing. Nothing outside the model changes.
 
 # As the parent of the environment of an R6 object, such as a module, and of
 # those of the classes it inherits from, where super$forward() runs
@@ -28,98 +29,115 @@ unmask_objects <- function(recorder) {
   recorder$parents <- list()
 }
 
-is_mask <- function(env) isTRUE(attr(env, "torchviewr_mask"))
+# The attribute is the environment it stands for.
+masked_by <- function(mask) attr(mask, "torchviewr_mask", exact = TRUE)
+
+is_mask <- function(env) !is.null(masked_by(env))
+
+new_mask <- function(recorder, env, parent) {
+  mask <- new.env(parent = parent)
+  attr(mask, "torchviewr_mask") <- env
+  recorder$masks[[rlang::obj_address(env)]] <- mask
+  mask
+}
 
 # One for each environment
 mask_for <- function(recorder, env) {
-  key <- rlang::obj_address(env)
-  if (is.null(recorder$masks[[key]])) {
-    mask <- new.env(parent = env)
-    attr(mask, "torchviewr_mask") <- TRUE
-    # Before it is filled, as functions can reach each other
-    recorder$masks[[key]] <- mask
-    fill_mask(recorder, mask)
+  mask <- recorder$masks[[rlang::obj_address(env)]]
+  if (!is.null(mask)) {
+    return(mask)
   }
-  recorder$masks[[key]]
-}
-
-fill_mask <- function(recorder, mask) {
-  list2env(recorder$operators, envir = mask)
-  # From the last place R looks in to the first, which wins
-  for (env in rev(places_seen(parent.env(mask)))) {
-    if (identical(env, asNamespace("torch"))) {
-      mask_torch(recorder, mask)
-    } else {
-      mask_names(recorder, mask, env)
-    }
+  if (is_mask(env) || (is_top(env) && !can_reach_torch(recorder, env, TRUE))) {
+    return(env)
   }
-  list2env(recorder$methods, envir = mask)
-}
-
-# Where R looks for a name, from env on, but for base R
-places_seen <- function(env) {
-  places <- list()
-  while (!is_top(env)) {
-    places <- c(places, env)
-    env <- parent.env(env)
-  }
-  torch <- asNamespace("torch")
-  if (identical(env, torch)) {
-    return(c(places, torch))
-  }
-  if (isNamespace(env)) {
+  if (identical(env, globalenv())) {
+    mask <- new_mask(recorder, env, mask_of_search(recorder, env))
+    mask_variables(recorder, mask, env)
+  } else if (identical(env, topenv())) {
     # torchviewr's own names are not for the model, which tests make in there.
-    own <- if (identical(env, topenv())) list() else list(env)
-    places <- c(places, own, parent.env(env))
+    mask <- mask_of_search(recorder, env)
+    recorder$masks[[rlang::obj_address(env)]] <- mask
+  } else if (isNamespace(env)) {
+    # R looks in base before it looks in the attached packages.
+    search <- mask_of_search(recorder, env, hide = ls(baseenv()))
+    imports <- new_mask(recorder, parent.env(env), search)
+    mask_constants(recorder, imports, parent.env(env))
+    mask <- new_mask(recorder, env, imports)
+    mask_constants(recorder, mask, env)
+  } else {
+    mask <- new_mask(recorder, env, mask_for(recorder, parent.env(env)))
+    mask_variables(recorder, mask, env)
   }
-  c(places, lapply(setdiff(search(), "package:base"), as.environment))
+  mask
 }
 
-is_top <- function(env) {
-  isNamespace(env) ||
-    identical(env, globalenv()) ||
-    identical(env, baseenv()) ||
-    identical(env, emptyenv())
-}
-
-mask_names <- function(recorder, mask, env) {
-  names <- ls(env, all.names = TRUE, sorted = FALSE)
-  # What is hidden by a name here isn't seen from the mask.
-  rm(list = intersect(names, ls(mask, all.names = TRUE)), envir = mask)
-  names <- setdiff(names, "...")
-  names <- names[!vapply(names, bindingIsActive, logical(1), env = env)]
-
-  if (isNamespace(env) || !is.null(attr(env, "name"))) {
-    if (package_uses_torch(recorder, env)) {
-      for (name in names[has_twin(env, names)]) {
-        mask_constant(recorder, mask, name, env[[name]])
-      }
+# The end of a chain of masks: torch's functions, and those of other attached
+# packages that use it. After them comes a real environment, `parent`: the
+# user's, or the namespace of the package, as R looks no further for a method.
+mask_of_search <- function(recorder, parent, hide = character()) {
+  mask <- new.env(parent = parent)
+  attr(mask, "torchviewr_mask") <- parent
+  attached <- setdiff(search(), c(".GlobalEnv", "package:base"))
+  # From the last place R looks in to the first, which wins
+  for (name in rev(attached)) {
+    env <- as.environment(name)
+    hidden <- intersect(ls(env, all.names = TRUE), ls(mask, all.names = TRUE))
+    rm(list = hidden, envir = mask)
+    package <- sub("package:", "", name, fixed = TRUE)
+    if (package == name || is_loaded_with_torch(recorder, package)) {
+      mask_constants(recorder, mask, env)
     }
-    return()
   }
-  # An argument that R hasn't evaluated yet may be anything, and to look could
-  # run code of the user's. It is evaluated when the model uses it, as ever.
-  lazy <- rlang::env_binding_are_lazy(env, names)
-  for (name in c(names[lazy], names[!lazy][has_twin(env, names[!lazy])])) {
+  rm(list = intersect(hide, ls(mask, all.names = TRUE)), envir = mask)
+  list2env(c(recorder$operators, recorder$methods), envir = mask)
+  mask
+}
+
+is_loaded_with_torch <- function(recorder, package) {
+  package %in% loadedNamespaces() && uses_torch(recorder, package)
+}
+
+# With this name, R would take a mask for a package's namespace: it wouldn't
+# find the methods after it, and would be slow to compile what it runs.
+package_mark <- ".packageName"
+
+# Those of a package, which don't change. The twin of one is made when its name
+# is used: few are.
+mask_constants <- function(recorder, mask, env) {
+  names <- ls(env, all.names = TRUE, sorted = FALSE)
+  for (name in setdiff(names, package_mark)) {
+    mask_constant(recorder, mask, name, env)
+  }
+}
+
+mask_constant <- function(recorder, mask, name, env) {
+  force(env)
+  delayedAssign(name, assign.env = mask, value = {
+    value <- env[[name]]
+    # A package's own state stays as it is.
+    if (is_plain_env(value)) value else twin(recorder, value)
+  })
+}
+
+# The user's, which the model can also change. Not looked at before the model
+# uses them: R may not have evaluated one yet, and one may be large.
+mask_variables <- function(recorder, mask, env) {
+  names <- setdiff(ls(env, all.names = TRUE, sorted = FALSE), package_mark)
+  if ("..." %in% names) {
+    list2env(mget("...", envir = env), envir = mask)
+  }
+  for (name in setdiff(names, "...")) {
     mask_variable(recorder, mask, name, env)
   }
-}
-
-has_twin <- function(env, names) {
-  vapply(
-    names,
-    \(name) !is_empty(env[[name]]) && holds(env[[name]], can_have_twin),
-    logical(1)
+  recorder$variables <- c(
+    recorder$variables,
+    list(list(mask = mask, env = env, names = names))
   )
+  if (environmentIsLocked(env)) {
+    lockEnvironment(mask)
+  }
 }
 
-# Its twin is made when the name is used: few are.
-mask_constant <- function(recorder, mask, name, value) {
-  force(value)
-  delayedAssign(name, twin(recorder, value), assign.env = mask)
-}
-
-# The user's code can also change it, with `<<-`.
 mask_variable <- function(recorder, mask, name, env) {
   force(env)
   last <- NULL
@@ -128,51 +146,54 @@ mask_variable <- function(recorder, mask, name, env) {
     if (!missing(value)) {
       return(assign(name, untwin(value), envir = env))
     }
-    if (!identical(env[[name]], last)) {
-      last <<- env[[name]]
-      last_twin <<- twin(recorder, last)
+    now <- get(name, envir = env, inherits = FALSE)
+    if (is.atomic(now)) {
+      return(now)
+    }
+    if (!rlang::is_reference(now, last)) {
+      add_constants(recorder, now)
+      last_twin <<- twin(recorder, now)
+      last <<- now
     }
     last_twin
   })
 }
 
-# What the user's code can see, packages aside
-variables_seen <- function(recorder) {
-  variables <- list()
-  for (mask in as.list(recorder$masks)) {
-    env <- parent.env(mask)
-    while (!is_top(env) || identical(env, globalenv())) {
-      variables <- c(variables, evaluated(env))
-      if (identical(env, globalenv())) {
-        break
-      }
-      env <- parent.env(env)
+# What the model added to a mask, or removed from it, as with assign() and rm()
+unmask_variables <- function(recorder) {
+  for (masked in recorder$variables) {
+    now <- ls(masked$mask, all.names = TRUE)
+    for (name in setdiff(now, masked$names)) {
+      assign(name, untwin(masked$mask[[name]]), envir = masked$env)
     }
+    gone <- intersect(
+      setdiff(masked$names, now),
+      ls(masked$env, all.names = TRUE)
+    )
+    rm(list = gone, envir = masked$env)
   }
-  variables
-}
-
-evaluated <- function(env) {
-  names <- setdiff(ls(env, all.names = TRUE), "...")
-  names <- names[!vapply(names, bindingIsActive, logical(1), env = env)]
-  mget(names[!rlang::env_binding_are_lazy(env, names)], envir = env)
+  recorder$variables <- list()
 }
 
 can_have_twin <- function(x) {
   inherits(x, c("R6", "R6ClassGenerator")) ||
+    is_plain_env(x) ||
     (is.function(x) && !is.primitive(x))
 }
 
 #' The same thing, but recording what it calls
-#' @param x A function, a module, an R6 class or object, or a list with some.
+#' @param x A function, a module, an R6 class or object, an environment, or a
+#'   list with some.
 #' @noRd
 twin <- function(recorder, x) {
   if (is_plain_list(x)) {
-    x[] <- lapply(x, twin, recorder = recorder)
-    return(x)
+    return(change_in_list(x, twin, recorder = recorder))
   }
   if (!can_have_twin(x)) {
     return(x)
+  }
+  if (is_plain_env(x)) {
+    return(mask_for(recorder, x))
   }
   if (inherits(x, "R6ClassGenerator")) {
     return(twin_class(recorder, x))
@@ -243,15 +264,28 @@ twin_module <- function(recorder, module) {
   hook_outside_module(recorder, module)
 }
 
+# The items that can hold a function, which are few in a list of data
+change_in_list <- function(x, f, ...) {
+  nested <- which(vapply(x, is.recursive, logical(1)))
+  if (length(nested) && holds(x, can_have_twin)) {
+    x[nested] <- lapply(x[nested], f, ...)
+  }
+  x
+}
+
 untwin <- function(x) {
   if (is_plain_list(x)) {
-    x[] <- lapply(x, untwin)
-  } else if (is.function(x) && !is.primitive(x)) {
+    return(change_in_list(x, untwin))
+  }
+  if (is.environment(x) && is_mask(x)) {
+    return(masked_by(x))
+  }
+  if (is.function(x) && !is.primitive(x)) {
     env <- environment(x)
     if (is_recorder(env[["recorder"]]) && is.function(env[["f"]])) {
       return(env$f)
     }
-    if (is_mask(env)) environment(x) <- parent.env(env)
+    if (is_mask(env)) environment(x) <- masked_by(env)
   }
   x
 }
@@ -292,21 +326,29 @@ in_env <- function(f, from, to) {
   f
 }
 
-can_reach_torch <- function(recorder, env) {
+# torchviewr's own functions don't, but tests are made in its namespace.
+can_reach_torch <- function(recorder, env, from_tests = FALSE) {
   own <- topenv()
   if (identical(env, own)) {
-    return(FALSE)
+    return(from_tests)
   }
-  while (!is_top(env)) {
-    # Made in the forward pass: what it sees is masked already.
-    if (is_mask(env)) {
-      return(FALSE)
-    }
+  while (!is_mask(env) && !is_top(env)) {
     env <- parent.env(env)
+  }
+  # Made in the forward pass: what it sees is masked already.
+  if (is_mask(env)) {
+    return(FALSE)
   }
   identical(env, globalenv()) ||
     identical(env, own) ||
     (isNamespace(env) && uses_torch(recorder, getNamespaceName(env)))
+}
+
+is_top <- function(env) {
+  isNamespace(env) ||
+    identical(env, globalenv()) ||
+    identical(env, baseenv()) ||
+    identical(env, emptyenv())
 }
 
 uses_torch <- function(recorder, package) {
@@ -319,19 +361,6 @@ uses_torch <- function(recorder, package) {
     recorder$uses_torch[[package]] <- any(grepl("\\btorch\\b", fields))
   }
   recorder$uses_torch[[package]]
-}
-
-# For an environment of the search path, or a package's imports or namespace
-package_uses_torch <- function(recorder, env) {
-  if (isNamespace(env)) {
-    return(uses_torch(recorder, getNamespaceName(env)))
-  }
-  name <- attr(env, "name")
-  if (!startsWith(name, "package:")) {
-    return(TRUE)
-  }
-  package <- sub("package:", "", name, fixed = TRUE)
-  package %in% loadedNamespaces() && uses_torch(recorder, package)
 }
 
 # torch::torch_relu() finds torch's own, whatever the mask has.
