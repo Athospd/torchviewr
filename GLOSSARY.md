@@ -35,11 +35,11 @@ starts at each depth.
 **Hook**: A function that records its calls, found by the model in place
 of one of torch’s while it runs.
 
-**Mask**: An environment with the hooks, put in front of another one, so
-that code finds the hooks first.
+**Mask**: An environment that stands for another one while the model
+runs. It shows the same variables, and leads to the hooks before torch.
 
 **Twin**: A copy of a function, class or list that finds the hooks. A
-mask holds twins.
+mask shows twins.
 
 **Reference graph**: A graph drawn by torchview itself, which ours must
 equal. *Avoid*: Snapshot (testthat’s are written by our own code)
