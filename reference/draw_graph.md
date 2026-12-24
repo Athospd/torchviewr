@@ -142,13 +142,20 @@ or get its DOT source with
 ## Details
 
 The model is left as it was: its weights and buffers, their device, and
-whether each module is in training mode. While it runs, the model finds
-functions that record their calls in place of torch's. torch itself
-isn't changed.
+whether each module is in training mode. While it runs, torch's
+functions are replaced by ones that record their calls, and put back at
+the end, also after an error. What the model itself changes in its
+fields stays changed, as when you run it.
 
-A few ways to call torch can't be recorded, such as
-`asNamespace("torch")$torch_relu(x)` or `lapply(xs, "[", 1)`. A warning
-says when the graph may miss something.
+A torch function that the model saved beforehand is recorded when it is
+in a field of a module, as in `self$act <- torch_relu`. Saved in a
+variable outside the module, a few functions are missed or drawn
+differently, such as
+[`torch_norm()`](https://torch.mlverse.org/docs/reference/torch_norm.html)
+and
+[`torch_max()`](https://torch.mlverse.org/docs/reference/torch_max.html).
+A layer kept outside the model is drawn as the functions it calls,
+`linear` and not `Linear`: keep it in a field of the model.
 
 ## Examples
 

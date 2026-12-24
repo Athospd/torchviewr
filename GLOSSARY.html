@@ -65,9 +65,7 @@
 <p><strong>Hierarchy</strong>: For a tensor, by depth, the calls that returned it: the function, the module around it, the one around that. Says where an edge starts at each depth.</p>
 <p><strong>Context</strong>: What ran inside a module, in order.</p>
 <p><strong>Rolled</strong>: Drawn with one node for all the calls of a module.</p>
-<p><strong>Hook</strong>: A function that records its calls, found by the model in place of one of torch’s while it runs.</p>
-<p><strong>Mask</strong>: An environment that stands for another one while the model runs. It shows the same variables, and leads to the hooks before torch.</p>
-<p><strong>Twin</strong>: A copy of a function, class or list that finds the hooks. A mask shows twins.</p>
+<p><strong>Hook</strong>: A function that records its calls, in the place of one of torch’s while the model runs.</p>
 <p><strong>Reference graph</strong>: A graph drawn by torchview itself, which ours must equal. <em>Avoid</em>: Snapshot (testthat’s are written by our own code)</p>
 </div>
 

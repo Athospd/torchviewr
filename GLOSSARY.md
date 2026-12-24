@@ -32,14 +32,8 @@ starts at each depth.
 
 **Rolled**: Drawn with one node for all the calls of a module.
 
-**Hook**: A function that records its calls, found by the model in place
-of one of torch’s while it runs.
-
-**Mask**: An environment that stands for another one while the model
-runs. It shows the same variables, and leads to the hooks before torch.
-
-**Twin**: A copy of a function, class or list that finds the hooks. A
-mask shows twins.
+**Hook**: A function that records its calls, in the place of one of
+torch’s while the model runs.
 
 **Reference graph**: A graph drawn by torchview itself, which ours must
 equal. *Avoid*: Snapshot (testthat’s are written by our own code)

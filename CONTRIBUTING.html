@@ -61,7 +61,7 @@
 <p>The <a href="https://github.com/statzhero/tidy-r-skill" class="external-link">tidy-r guide</a>, with the line breaks made by <a href="https://posit-dev.github.io/air/" class="external-link">Air</a>: <code>air format .</code>. As this is a package, there are exceptions:</p>
 <ul><li>No new dependencies for style: <code><a href="https://rdrr.io/r/base/lapply.html" class="external-link">vapply()</a></code>, <code><a href="https://rdrr.io/r/base/grep.html" class="external-link">gsub()</a></code> and <code><a href="https://rdrr.io/r/base/funprog.html" class="external-link">Filter()</a></code> stay.</li>
 <li>Pipes only where they help, and without <code>_</code>, which needs R 4.2.</li>
-<li>In <code>R/torch-hooks.R</code> and <code>R/masks.R</code>, nothing that changes when an argument is evaluated (ADR 0001).</li>
+<li>In <code>R/torch-hooks.R</code>, nothing that changes when an argument is evaluated (ADR 0001).</li>
 <li>An error message, or a test’s name, can be longer than 80 characters.</li>
 </ul></div>
 <div class="section level2">
