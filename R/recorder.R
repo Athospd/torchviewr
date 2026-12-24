@@ -11,20 +11,10 @@ new_recorder <- function(root) {
   # TRUE while a torch function runs: what it calls is not recorded.
   recorder$busy <- FALSE
   recorder$undo <- list()
-  recorder$masks <- new.env(parent = emptyenv())
-  recorder$variables <- list()
-  recorder$uses_torch <- list()
-  # The model, and the modules it makes while it runs
-  recorder$models <- list()
-  # The addresses of the modules with hooks
-  recorder$hooked <- character()
-  # The addresses of the tensors that were there before
-  recorder$constants <- new.env(parent = emptyenv())
-  recorder$lost <- FALSE
-  structure(recorder, class = "torchviewr_recorder")
+  # Whether the model runs on another device than its own
+  recorder$moved <- FALSE
+  recorder
 }
-
-is_recorder <- function(x) inherits(x, "torchviewr_recorder")
 
 stack_attribute <- "torchviewr_nodes"
 
@@ -36,9 +26,7 @@ set_stack <- function(tensor, nodes) {
   attr(tensor, stack_attribute) <- id
 }
 
-# A tensor from a recorded call, but without nodes, as nothing on the graph leads
-# to it. It takes away those that clone() and detach() copy.
-mark_seen <- function(tensor) attr(tensor, stack_attribute) <- "none"
+clear_stack <- function(tensor) attr(tensor, stack_attribute) <- NULL
 
 push_node <- function(tensor, node) {
   stack <- node_stack(tensor)
@@ -68,10 +56,7 @@ tensors_in <- function(x) {
   if (!is.list(x)) {
     return(list())
   }
-  x <- unname(unclass(x))
-  # Data, of which there can be much
-  x <- x[!vapply(x, is.atomic, logical(1))]
-  do.call(c, c(list(list()), lapply(x, tensors_in)))
+  do.call(c, c(list(list()), lapply(unname(unclass(x)), tensors_in)))
 }
 
 recorded_in <- function(x) Filter(is_recorded, tensors_in(x))
@@ -203,9 +188,10 @@ insert_empty_pass <- function(tensor, node) {
 #' @noRd
 record_function <- function(name, unit_id, args, input_nodes, out) {
   outputs <- tensors_in(out)
+  # clone() and detach() copy attributes: a new tensor starts without nodes.
   arg_addresses <- addresses(tensors_in(args))
   for (output in outputs) {
-    if (!rlang::obj_address(output) %in% arg_addresses) mark_seen(output)
+    if (!rlang::obj_address(output) %in% arg_addresses) clear_stack(output)
   }
   if (!length(input_nodes) || !length(outputs)) {
     return(invisible())
@@ -246,35 +232,4 @@ record_creation <- function(recorder, tensor) {
   node <- tensor_node(tensor, name, recorder$depth, recorder$context)
   record_node(node, recorder$context)
   set_stack(tensor, list(node))
-}
-
-#' Notes when a tensor comes from a call that wasn't recorded
-#'
-#' Every recorded call marks what it returns. Other tensors are the model's own,
-#' or in a variable that it read; else the graph may have lost its way.
-#' @noRd
-check_seen <- function(recorder, x) {
-  if (recorder$lost) {
-    return(invisible())
-  }
-  unmarked <- function(tensor) is.null(attr(tensor, stack_attribute))
-  tensors <- Filter(unmarked, tensors_in(x))
-  known <- function() all(addresses(tensors) %in% names(recorder$constants))
-  if (!known()) {
-    for (instance in unlist(lapply(recorder$models, module_instances))) {
-      private <- module_private(instance)
-      add_constants(
-        recorder,
-        mget(c("parameters_", "buffers_"), envir = private)
-      )
-      add_constants(recorder, plain_fields(instance))
-    }
-    recorder$lost <- !known()
-  }
-}
-
-add_constants <- function(recorder, x) {
-  for (address in addresses(tensors_in(x))) {
-    recorder$constants[[address]] <- TRUE
-  }
 }

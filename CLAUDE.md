@@ -10,8 +10,7 @@ one forward pass. Words: `GLOSSARY.md`. Decisions: `docs/adr/`.
 - **Hooks must not change what the model computes** (ADR 0001). A drawing can
   be right while the values are wrong: a new hook needs an
   `expect_same_output()` test.
-- **torch isn't changed**, nor is any other package (ADR 0001). Its internals
-  are read in `R/torch-hooks.R` only; `R/masks.R` puts the hooks in the model.
+- **torch's internals** are touched in `R/torch-hooks.R` only.
 - **R is lazy**: `force()` what a hook's closure keeps, and evaluate a call's
   arguments before marking it as running.
 - **Translating Python**: `.claude/skills/pytorch-to-r-torch/`.
