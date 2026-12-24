@@ -108,6 +108,14 @@ InputNotUsed <- torch::nn_module(
   }
 )
 
+layers_outside <- nn_sequential(nn_linear(4, 4), nn_relu())
+
+LayersOutside <- torch::nn_module(
+  "LayersOutside",
+  initialize = function() self$inside <- nn_linear(4, 4),
+  forward = function(x) layers_outside(self$inside(x)) + 1
+)
+
 LSTMNet <- torch::nn_module(
   "LSTMNet",
   initialize = function() {
@@ -949,6 +957,11 @@ parity_cases <- list(
     OutputReused,
     input_size = four_inputs,
     graph_name = "OutputReused",
+    expand_nested = TRUE
+  ),
+  layers_outside = list(
+    LayersOutside,
+    input_size = c(1, 4),
     expand_nested = TRUE
   ),
   input_not_used = list(

@@ -11,8 +11,19 @@ new_recorder <- function(root) {
   # TRUE while a torch function runs: what it calls is not recorded.
   recorder$busy <- FALSE
   recorder$undo <- list()
-  recorder
+  recorder$masks <- new.env(parent = emptyenv())
+  recorder$uses_torch <- list()
+  # The model, and the modules it makes while it runs
+  recorder$models <- list()
+  # The addresses of the modules with hooks
+  recorder$hooked <- character()
+  # The addresses of the tensors that were there before
+  recorder$constants <- character()
+  recorder$lost <- FALSE
+  structure(recorder, class = "torchviewr_recorder")
 }
+
+is_recorder <- function(x) inherits(x, "torchviewr_recorder")
 
 stack_attribute <- "torchviewr_nodes"
 
@@ -24,7 +35,9 @@ set_stack <- function(tensor, nodes) {
   attr(tensor, stack_attribute) <- id
 }
 
-clear_stack <- function(tensor) attr(tensor, stack_attribute) <- NULL
+# A tensor from a recorded call, but without nodes, as nothing on the graph leads
+# to it. It takes away those that clone() and detach() copy.
+mark_seen <- function(tensor) attr(tensor, stack_attribute) <- "none"
 
 push_node <- function(tensor, node) {
   stack <- node_stack(tensor)
@@ -186,10 +199,9 @@ insert_empty_pass <- function(tensor, node) {
 #' @noRd
 record_function <- function(name, unit_id, args, input_nodes, out) {
   outputs <- tensors_in(out)
-  # clone() and detach() copy attributes: a new tensor starts without nodes.
   arg_addresses <- addresses(tensors_in(args))
   for (output in outputs) {
-    if (!rlang::obj_address(output) %in% arg_addresses) clear_stack(output)
+    if (!rlang::obj_address(output) %in% arg_addresses) mark_seen(output)
   }
   if (!length(input_nodes) || !length(outputs)) {
     return(invisible())
@@ -230,4 +242,33 @@ record_creation <- function(recorder, tensor) {
   node <- tensor_node(tensor, name, recorder$depth, recorder$context)
   record_node(node, recorder$context)
   set_stack(tensor, list(node))
+}
+
+#' Notes when a tensor comes from a call that wasn't recorded
+#'
+#' Every recorded call marks what it returns. Other tensors are the model's own,
+#' or in a variable it can reach; else the graph may have lost its way.
+#' @noRd
+check_seen <- function(recorder, x) {
+  if (recorder$lost) {
+    return(invisible())
+  }
+  unmarked <- function(tensor) is.null(attr(tensor, stack_attribute))
+  found <- addresses(Filter(unmarked, tensors_in(x)))
+  if (!all(found %in% recorder$constants)) {
+    recorder$constants <- addresses(constants(recorder))
+    recorder$lost <- !all(found %in% recorder$constants)
+  }
+}
+
+constants <- function(recorder) {
+  instances <- lapply(recorder$models, module_instances)
+  own <- lapply(do.call(c, instances), function(instance) {
+    private <- module_private(instance)
+    tensors_in(c(
+      mget(c("parameters_", "buffers_"), envir = private),
+      plain_fields(instance)
+    ))
+  })
+  c(do.call(c, own), tensors_in(variables_seen(recorder)))
 }

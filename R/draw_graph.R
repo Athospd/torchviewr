@@ -7,16 +7,13 @@
 #' it gives the same graph.
 #'
 #' The model is left as it was: its weights and buffers, their device, and
-#' whether each module is in training mode. While it runs, torch's functions
-#' are replaced by ones that record their calls, and put back at the end, also
-#' after an error.
+#' whether each module is in training mode. While it runs, the model finds
+#' functions that record their calls in place of torch's. torch itself isn't
+#' changed.
 #'
-#' A torch function that the model saved beforehand is recorded when it is in a
-#' field of a module, as in `self$act <- torch_relu`. Saved in a variable
-#' outside the module, a few functions are missed or drawn differently, such as
-#' `torch_norm()` and `torch_max()`. A layer kept outside the model is drawn as
-#' the functions it calls, `linear` and not `Linear`: keep it in a field of the
-#' model.
+#' A few ways to call torch can't be recorded, such as
+#' `asNamespace("torch")$torch_relu(x)` or `lapply(xs, "[", 1)`. A warning says
+#' when the graph may miss something.
 #'
 #' @param model A torch model, an [torch::nn_module()] instance.
 #' @param input_data The model's input: a tensor, or a list with one item per
@@ -163,11 +160,13 @@ run_model <- function(model, inputs, device, mode, graph) {
       set_model_state(model, device, mode)
       hook_torch(recorder)
       hook_submodules(recorder, model)
-      torch::with_no_grad(do.call(
+      recorder$models <- list(model)
+      out <- torch::with_no_grad(do.call(
         hook_module(recorder, model),
         inputs,
         quote = TRUE
       ))
+      check_seen(recorder, out)
     },
     error = function(error) {
       cli::cli_abort(
@@ -177,6 +176,14 @@ run_model <- function(model, inputs, device, mode, graph) {
       )
     }
   )
+  if (recorder$lost) {
+    cli::cli_warn(c(
+      "The graph may not be complete: the model got a tensor from a call that
+       {.fn draw_graph} couldn't record.",
+      i = "Call torch's functions by their names, in the model or in a function
+           that it calls."
+    ))
+  }
 }
 
 # New handles on the tensors, on the device, so that the caller's own aren't

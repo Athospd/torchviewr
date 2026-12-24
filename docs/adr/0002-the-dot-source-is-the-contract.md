@@ -47,7 +47,7 @@ our labels as bare node numbers, without an error.
 - A model from `jit_trace()`, or one that holds one, is an error. torchview
   draws it as one box, "forward", which says nothing about it, and here its
   weights couldn't be put back after the drawing. One that the model uses from
-  a variable outside it isn't noticed: the graph stops there, without an error.
+  a variable outside it isn't recorded, with a warning.
 - A tensor that the model keeps from one drawing to the next, such as a cache,
   is drawn the second time as after a plain run. torchview fails.
 - A graph with an arrow to something that isn't drawn is drawn without that
@@ -55,6 +55,5 @@ our labels as bare node numbers, without an error.
 - No `collect_attributes`: it keeps a text on each node that is never drawn.
 - When torch for R runs a layer differently, the graph shows what ran:
   `nn_lstm()` makes one tensor of zeros for its two first states, Python's two.
-- A layer that the model uses from outside its modules, such as a variable, is
-  drawn as the functions it calls. torchview draws it as a layer, but here only
-  those that the model holds can be recorded (ADR 0001).
+- The weights of a layer made in the forward pass aren't drawn. torchview draws
+  the calls that make them. Other calls in its `initialize()` are missed too.
