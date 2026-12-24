@@ -11,7 +11,7 @@ is a package, there are exceptions:
 
 - No new dependencies for style: `vapply()`, `gsub()` and `Filter()` stay.
 - Pipes only where they help, and without `_`, which needs R 4.2.
-- In `R/torch-hooks.R` and `R/masks.R`, nothing that changes when an argument is evaluated
+- In `R/torch-hooks.R`, nothing that changes when an argument is evaluated
   (ADR 0001).
 - An error message, or a test's name, can be longer than 80 characters.
 

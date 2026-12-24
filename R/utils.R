@@ -3,8 +3,6 @@ is_tensor <- function(x) inherits(x, "torch_tensor")
 # Not an object that is a list underneath, such as a data frame
 is_plain_list <- function(x) is.list(x) && !is.object(x)
 
-is_plain_env <- function(x) is.environment(x) && !is.object(x)
-
 # Whether f is TRUE for at least one item of x
 some <- function(x, f, ...) any(vapply(x, f, logical(1), ...))
 

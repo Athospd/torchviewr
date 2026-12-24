@@ -7,13 +7,17 @@
 #' it gives the same graph.
 #'
 #' The model is left as it was: its weights and buffers, their device, and
-#' whether each module is in training mode. While it runs, the model finds
-#' functions that record their calls in place of torch's. torch itself isn't
-#' changed.
+#' whether each module is in training mode. While it runs, torch's functions
+#' are replaced by ones that record their calls, and put back at the end, also
+#' after an error. What the model itself changes in its fields stays changed, as
+#' when you run it.
 #'
-#' A few ways to call torch can't be recorded, such as
-#' `asNamespace("torch")$torch_relu(x)` or `lapply(xs, "[", 1)`. A warning says
-#' when the graph may miss something.
+#' A torch function that the model saved beforehand is recorded when it is in a
+#' field of a module, as in `self$act <- torch_relu`. Saved in a variable
+#' outside the module, a few functions are missed or drawn differently, such as
+#' `torch_norm()` and `torch_max()`. A layer kept outside the model is drawn as
+#' the functions it calls, `linear` and not `Linear`: keep it in a field of the
+#' model.
 #'
 #' @param model A torch model, an [torch::nn_module()] instance.
 #' @param input_data The model's input: a tensor, or a list with one item per
@@ -105,6 +109,14 @@ draw_graph <- function(
   stacks <- the$stacks
   on.exit(the$stacks <- stacks)
   the$stacks <- new.env(parent = emptyenv())
+  # That one isn't a part of its own graph.
+  outer <- the$recorder
+  if (!is.null(outer)) {
+    outer_state <- mget(c("busy", "context"), envir = outer)
+    on.exit(list2env(outer_state, envir = outer), add = TRUE)
+    outer$busy <- TRUE
+    outer$context <- NULL
+  }
 
   inputs <- if (is.null(input_size)) {
     if (is_tensor(input_data)) list(input_data) else input_data
@@ -153,20 +165,23 @@ draw_graph <- function(
 
 run_model <- function(model, inputs, device, mode, graph) {
   recorder <- new_recorder(graph$node_hierarchy)
-  on.exit(undo_hooks(recorder))
+  outer <- the$recorder
+  the$recorder <- recorder
+  on.exit({
+    the$recorder <- outer
+    undo_hooks(recorder, model)
+  })
   rlang::try_fetch(
     {
       save_model_state(recorder, model)
-      set_model_state(model, device, mode)
+      set_model_state(recorder, model, device, mode)
       hook_torch(recorder)
       hook_submodules(recorder, model)
-      recorder$models <- list(model)
-      out <- torch::with_no_grad(do.call(
+      torch::with_no_grad(do.call(
         hook_module(recorder, model),
         inputs,
         quote = TRUE
       ))
-      check_seen(recorder, out)
     },
     error = function(error) {
       cli::cli_abort(
@@ -176,14 +191,6 @@ run_model <- function(model, inputs, device, mode, graph) {
       )
     }
   )
-  if (recorder$lost) {
-    cli::cli_warn(c(
-      "The graph may not be complete: the model got a tensor from a call that
-       {.fn draw_graph} couldn't record.",
-      i = "Call torch's functions by their names, in the model or in a function
-           that it calls."
-    ))
-  }
 }
 
 # New handles on the tensors, on the device, so that the caller's own aren't
