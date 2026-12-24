@@ -502,6 +502,16 @@ test_that("calls are recorded wherever the model makes them", {
   expect_identical(holder$layer, layer)
 })
 
+test_that("methods are recorded in the code of a package", {
+  # R stops there to look for a method.
+  package <- rlang::env(.packageName = "package")
+  forward <- compiler::cmpfun(function(x) sum(-x[1:2, ] + 1))
+  environment(forward) <- package
+  before <- as.list(package)
+  expect_identical(labels_of(forward), c("__getitem__", "neg", "add", "sum"))
+  expect_identical(as.list(package), before)
+})
+
 test_that("what a module inherits is recorded", {
   Parent <- nn_module("Parent", forward = \(x) torch_relu(x))
   Child <- nn_module(

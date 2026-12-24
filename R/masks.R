@@ -64,11 +64,24 @@ mask_for <- function(recorder, env) {
     mask_constants(recorder, parent, imports)
     mask <- new_mask(recorder, env, parent)
     mask_constants(recorder, mask, env)
+    mask_methods(recorder, mask)
   } else {
     mask <- new_mask(recorder, env, mask_for(recorder, parent.env(env)))
     mask_variables(recorder, mask, env)
   }
   mask
+}
+
+# R looks for a method as for a name, but only up to a package's namespace or
+# another environment with a .packageName, such as that of a package's tests.
+# Then it takes the registered one, which is torch's own.
+mask_methods <- function(recorder, mask) {
+  here <- ls(mask, all.names = TRUE)
+  methods <- names(recorder$methods)
+  methods <- setdiff(grep("[.]torch_tensor$", methods, value = TRUE), here)
+  if (".packageName" %in% here) {
+    list2env(recorder$methods[methods], envir = mask)
+  }
 }
 
 # The end of a chain of masks: torch's functions, and those of other attached
@@ -123,9 +136,11 @@ mask_variables <- function(recorder, mask, env) {
   for (name in setdiff(names, "...")) {
     mask_variable(recorder, mask, name, env)
   }
+  mask_methods(recorder, mask)
+  hidden <- setdiff(ls(mask, all.names = TRUE), names)
   recorder$variables <- c(
     recorder$variables,
-    list(list(mask = mask, env = env, names = names))
+    list(list(mask = mask, env = env, names = names, hidden = hidden))
   )
   if (environmentIsLocked(env)) {
     lockEnvironment(mask)
@@ -157,7 +172,7 @@ mask_variable <- function(recorder, mask, name, env) {
 unmask_variables <- function(recorder) {
   for (masked in recorder$variables) {
     now <- ls(masked$mask, all.names = TRUE)
-    for (name in setdiff(now, masked$names)) {
+    for (name in setdiff(now, c(masked$names, masked$hidden))) {
       assign(name, untwin(masked$mask[[name]]), envir = masked$env)
     }
     gone <- intersect(
