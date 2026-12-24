@@ -1,0 +1,16 @@
+^torchviewr\.Rproj$
+^\.Rproj\.user$
+^\.git$
+^\.github$
+^\.gitattributes$
+^\.claude$
+^CLAUDE\.md$
+^GLOSSARY\.md$
+^LICENSE\.md$
+^data-raw$
+^docs$
+^_pkgdown\.yml$
+^_site$
+^pkgdown$
+^vignettes/articles$
+^air\.toml$

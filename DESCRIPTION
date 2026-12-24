@@ -1,0 +1,39 @@
+Package: torchviewr
+Title: Draw 'torch' Models as Graphs
+Version: 0.0.0.9000
+Authors@R: c(
+    person("Athos", "Damiani", , "athos.damiani@gmail.com", role = c("aut", "cre", "cph")),
+    person("Mert", "Kurttutan", role = "cph",
+           comment = "torchview, the Python package this one is a port of")
+  )
+Description: Draws the graph of a 'torch' model from one forward pass: its
+    modules, the functions it calls, its tensors and their shapes. A port of
+    the 'Python' package 'torchview', which gives the same graph for the same
+    model.
+License: MIT + file LICENSE
+Copyright: See the file inst/COPYRIGHTS for 'torchview' and the other
+    projects that this package builds on.
+URL: https://github.com/Athospd/torchviewr
+BugReports: https://github.com/Athospd/torchviewr/issues
+Encoding: UTF-8
+Language: en-GB
+Roxygen: list(markdown = TRUE)
+Depends:
+    R (>= 4.1.0)
+Imports:
+    cli,
+    R6,
+    rlang (>= 1.1.0),
+    torch (>= 0.17.0)
+Suggests:
+    DiagrammeR,
+    DiagrammeRsvg,
+    knitr,
+    rsvg,
+    testthat (>= 3.0.0),
+    withr
+Config/Needs/website: DiagrammeR, DiagrammeRsvg, rmarkdown, rsvg
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
+Config/testthat/parallel: true
+Config/testthat/start-first: parity, torch-hooks

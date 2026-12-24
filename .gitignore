@@ -1,0 +1,11 @@
+.Rproj.user
+.Rhistory
+.RData
+.DS_Store
+.venv/
+__pycache__/
+*.Rcheck/
+*.tar.gz
+.claude/settings.local.json
+_site/
+/random-models/

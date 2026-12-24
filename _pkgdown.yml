@@ -1,0 +1,51 @@
+# Not published yet: build it with pkgdown::build_site(), and open
+# _site/index.html. A url and a deploy workflow come with the public repository.
+
+# Not docs/: it holds the ADRs (docs/adr), and a clean build would empty it.
+destination: _site
+
+template:
+  bootstrap: 5
+  light-switch: true
+
+home:
+  title: Draw torch models as graphs
+
+navbar:
+  structure:
+    left: [intro, reference, articles, glossary, news]
+    right: [search, lightswitch, github]
+  components:
+    # Points at the article, as pkgdown looks for a vignette with the package's name.
+    intro:
+      text: Get started
+      href: articles/get-started.html
+    # pkgdown renders GLOSSARY.md at the root.
+    glossary:
+      text: Glossary
+      href: GLOSSARY.html
+
+reference:
+- title: Draw a model
+  contents:
+  - draw_graph
+- title: Save or resize the graph
+  contents:
+  - render_graph
+  - resize_graph
+
+# In reading order. pkgdown fails on an article missing here.
+articles:
+- title: Basics
+  navbar: Basics
+  contents:
+  - articles/get-started
+  - articles/choose-what-to-show
+  - articles/inputs-and-devices
+  - articles/save-and-share
+- title: Going further
+  navbar: Going further
+  contents:
+  - articles/real-models
+  - articles/coming-from-torchview
+  - articles/unexpected-graphs

@@ -1,0 +1,43 @@
+/* A graph has black lines on white, in dark mode too, and scrolls when it is
+   wider than the page. .float is the figure in the README. */
+.graph,
+main .float {
+  overflow-x: auto;
+  margin: 1rem 0 1.5rem;
+  padding: 0.75rem;
+  background: #fff;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.375rem;
+}
+
+.graph img,
+main .float img {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+}
+
+/* It repeats the image's alt text. */
+main .float .figcaption {
+  display: none;
+}
+
+.side-by-side {
+  display: grid;
+  gap: 0 1rem;
+}
+
+@media (min-width: 1200px) {
+  .graph img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .side-by-side {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.side-by-side > * {
+  min-width: 0;
+}

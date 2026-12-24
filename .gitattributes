@@ -1,0 +1,5 @@
+# LF everywhere: the parity tests compare bytes.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary

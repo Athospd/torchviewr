@@ -1,0 +1,415 @@
+# What torchviewr takes from torch's internals (ADR 0001), and that it leaves
+# torch and the model as they were.
+
+skip_if_not(torch::torch_is_installed())
+library(torch)
+source(test_path("fixtures", "models.R"), local = TRUE)
+
+test_that("torch still has the internals the hooks replace", {
+  internals <- asNamespace("torch")
+  expect_true(is.function(internals$find_method.default))
+  expect_true(is.function(internals$create_nn_module_callable))
+  expect_named(internals$rnn_impls_, c("RNN_RELU", "RNN_TANH", "LSTM", "GRU"))
+  expect_setequal(names(internals$.d), c(":", "N", "newaxis", ".."))
+  s3 <- get(".__S3MethodsTable__.", baseenv())
+  expect_contains(
+    ls(s3, all.names = TRUE),
+    paste0(c(names(operator_labels), "["), ".torch_tensor")
+  )
+  expect_contains(
+    names(module_private(attr(nn_relu(), "module"))),
+    c("modules_", "parameters_", "buffers_", "training_")
+  )
+  exports <- getNamespaceExports("torch")
+  expect_contains(exports, names(module_labels))
+})
+
+bindings <- function() {
+  s3 <- get(".__S3MethodsTable__.", baseenv())
+  c(
+    mget(
+      ls(asNamespace("torch"), all.names = TRUE),
+      envir = asNamespace("torch")
+    ),
+    mget(ls("package:torch"), envir = as.environment("package:torch")),
+    mget(
+      grep("torch_tensor$", ls(s3, all.names = TRUE), value = TRUE),
+      envir = s3
+    )
+  )
+}
+
+test_that("torch is as it was after a graph, and after an error", {
+  before <- bindings()
+  draw_case("mlp")
+  expect_identical(bindings(), before)
+  expect_true(bindingIsLocked("torch_relu", asNamespace("torch")))
+
+  broken <- nn_module("Broken", forward = function(x) stop("no such layer"))
+  expect_error(draw_graph(broken(), input_size = 3), "failed to run")
+  expect_identical(bindings(), before)
+})
+
+# The model's output as the graph is drawn, and without torchviewr
+expect_same_output <- function(forward, x) {
+  recorded <- NULL
+  probe <- nn_module("Probe", forward = function(x) {
+    recorded <<- forward(x)
+    recorded
+  })
+  draw_graph(probe(), x)
+  expect_equal(as_array(recorded), as_array(forward(x)))
+}
+
+test_that("indexing gives the same values while recorded", {
+  x <- torch_randn(2, 3, 4)
+  k <- 2
+  expect_same_output(\(x) x[1, ..], x)
+  expect_same_output(\(x) x[1, , ], x)
+  expect_same_output(\(x) x[.., 1], x)
+  expect_same_output(\(x) x[, 1:k, k], x)
+  expect_same_output(\(x) x[, 2:N, 1:-2], x)
+  expect_same_output(\(x) x[newaxis, 2, ..], x)
+  expect_same_output(\(x) x[1, .., drop = FALSE], x)
+  expect_same_output(\(x) x[x > 0], x)
+  expect_same_output(\(x) x[torch_tensor(c(2L, 1L)), , ], x)
+  expect_same_output(\(x) (x + 1)[x$sum(3) > 0, ], x)
+  expect_same_output(\(x) x[, 1:2, ][1, ..], x)
+  expect_same_output(
+    function(x) {
+      y <- x$clone()
+      y[1:2, ..]$add_(1)[1, ..]
+      y
+    },
+    x
+  )
+  expect_same_output(
+    function(x) {
+      x <- x$clone()
+      x[1, ..] <- 0
+      x
+    },
+    x
+  )
+})
+
+test_that("functions with optional arguments give the same values while recorded", {
+  x <- torch_randn(3, 4)
+  expect_same_output(\(x) x$max(dim = 2)[[1]], x)
+  expect_same_output(\(x) torch_norm(x), x)
+  expect_same_output(\(x) x$norm(), x)
+  expect_same_output(\(x) torch_cat(list(x, -x), 2)$sum(dim = 1), x)
+  expect_same_output(\(x) torch_flatten(x, start_dim = 1), x)
+})
+
+state <- function(model) {
+  list(
+    weights = lapply(model$state_dict(), as_array),
+    devices = vapply(model$parameters, \(x) x$device$type, ""),
+    training = vapply(model$modules, \(x) x$training, NA),
+    modules = lapply(module_instances(model), function(instance) {
+      module_private(instance)$modules_
+    })
+  )
+}
+
+test_that("the model is left as it was", {
+  norm <- nn_sequential(nn_linear(4, 3), nn_batch_norm1d(3), nn_dropout())
+  norm[[2]]$eval()
+  before <- state(norm)
+  draw_graph(norm, input_size = c(5, 4), mode = "train")
+  expect_equal(state(norm), before)
+  draw_graph(norm, input_size = c(5, 4), mode = "eval")
+  expect_equal(state(norm), before)
+
+  # "meta" has no weights to give back.
+  mlp <- MLP()
+  before <- state(mlp)
+  draw_graph(mlp, input_size = c(1, 128), device = "meta")
+  expect_equal(state(mlp), before)
+
+  lstm <- nn_lstm(3, 2)
+  x <- torch_randn(4, 1, 3)
+  before <- as_array(lstm(x)[[1]])
+  draw_graph(lstm, input_size = c(4, 1, 3), device = "meta")
+  expect_equal(as_array(lstm(x)[[1]]), before)
+})
+
+test_that("the input tensor isn't marked", {
+  x <- torch_randn(1, 128)
+  draw_graph(MLP(), x)
+  expect_null(attr(x, stack_attribute))
+})
+
+test_that("what a model keeps from a drawing is new to the next one", {
+  Keeps <- nn_module(
+    "Keeps",
+    initialize = function(make, use) {
+      self$layer <- nn_linear(4, 4)
+      self$make <- make
+      self$use <- use
+    },
+    forward = function(x) {
+      x <- self$layer(x)
+      if (is.null(self$kept)) {
+        self$kept <- self$make(x)
+      }
+      self$use(self$kept, x)
+    }
+  )
+  cases <- list(
+    "a state, first" = list(\(x) x * 2, \(kept, x) kept + x),
+    "a state, last" = list(\(x) x * 2, \(kept, x) x + kept),
+    "a cache, first" = list(\(x) torch_ones(4), \(kept, x) kept + x),
+    "a cache, last" = list(\(x) torch_ones(4), \(kept, x) x + kept),
+    "a function" = list(\(x) torch_relu, \(kept, x) kept(x)),
+    "a method" = list(\(x) torch_ones(4)$add, \(kept, x) kept(x)),
+    "a module" = list(\(x) list(nn_linear(4, 4)), \(kept, x) kept[[1]](x))
+  )
+  for (name in names(cases)) {
+    for (hide in c(TRUE, FALSE)) {
+      draw <- function(model) {
+        as.character(draw_graph(
+          model,
+          input_size = c(2, 4),
+          device = "cpu",
+          hide_module_functions = hide
+        ))
+      }
+      drawn <- do.call(Keeps, cases[[name]])
+      draw(drawn)
+      run <- do.call(Keeps, cases[[name]])
+      run(torch_ones(2, 4))
+      expect_identical(draw(drawn), draw(run), label = name)
+    }
+  }
+})
+
+test_that("a tensor the model keeps doesn't hold on to the recording", {
+  Keeps <- nn_module("Keeps", forward = function(x, fail) {
+    self$kept <- x + 1
+    if (fail) stop("no such layer") else self$kept
+  })
+  for (fail in c(FALSE, TRUE)) {
+    model <- Keeps()
+    try(draw_graph(model, input_size = 3, fail = fail), silent = TRUE)
+    expect_type(attr(model$kept, stack_attribute), "character")
+    expect_null(node_stack(model$kept))
+    expect_null(the$stacks)
+  }
+})
+
+test_that("torch functions the model took beforehand are recorded", {
+  act <- torch_tanh
+  layers <- list(nnf_elu, torch_sigmoid)
+  forward <- function(x) {
+    layers[[2]](layers[[1]](act(torch_max(x, dim = 2)[[1]])))
+  }
+  expect_same_output(forward, torch_randn(2, 3))
+  model <- nn_module(
+    "Taken",
+    initialize = function() self$act <- torch_relu,
+    forward = function(x) self$act(forward(x))
+  )
+  source <- as.character(draw_graph(
+    model(),
+    input_size = c(2, 3),
+    hide_module_functions = FALSE
+  ))
+  labels <- regmatches(
+    source,
+    gregexpr("[a-z-]+(?=<BR/>)", source, perl = TRUE)
+  )[[1]]
+  expect_identical(
+    labels,
+    c("input-tensor", "max", "tanh", "elu", "sigmoid", "relu", "output-tensor")
+  )
+})
+
+test_that("a function in a module's field is drawn as when called by its name", {
+  drawn <- function(model) {
+    as.character(draw_graph(
+      model,
+      input_size = c(3, 3),
+      hide_module_functions = FALSE,
+      hide_inner_tensors = FALSE
+    ))
+  }
+  Named <- nn_module(
+    "Saved",
+    initialize = function(f) self$name <- f,
+    forward = function(x) get(self$name)(x + 1)
+  )
+  Field <- nn_module(
+    "Saved",
+    initialize = function(f) self$act <- get(f),
+    forward = function(x) self$act(x + 1)
+  )
+  Listed <- nn_module(
+    "Saved",
+    initialize = function(f) self$acts <- list(a = list(get(f))),
+    forward = function(x) self$acts$a[[1]](x + 1)
+  )
+  names <- c(
+    "torch_relu",
+    "nnf_relu6",
+    "torch_norm",
+    "linalg_matrix_rank",
+    "nnf_contrib_sparsemax"
+  )
+  for (name in names) {
+    expect_identical(drawn(Field(name)), drawn(Named(name)), label = name)
+    expect_identical(drawn(Listed(name)), drawn(Named(name)), label = name)
+  }
+  sorts <- list(
+    nn_module("Saved", forward = function(x) torch_sort(x, dim = 2)),
+    nn_module(
+      "Saved",
+      initialize = function() self$sort <- torch_sort,
+      forward = function(x) self$sort(x, dim = 2)
+    ),
+    nn_module("Saved", forward = function(x) torch_max(x, dim = 2)),
+    nn_module(
+      "Saved",
+      initialize = function() self$max <- torch_max,
+      forward = function(x) self$max(x, dim = 2)
+    )
+  )
+  expect_identical(drawn(sorts[[2]]()), drawn(sorts[[1]]()))
+  expect_identical(drawn(sorts[[4]]()), drawn(sorts[[3]]()))
+
+  model <- Field("torch_relu")
+  drawn(model)
+  expect_identical(model$act, torch_relu)
+})
+
+test_that("operators called from torch's own code are recorded", {
+  inside <- function(x) (1 - x)[1, ..]
+  environment(inside) <- asNamespace("torch")
+  model <- nn_module("Inside", forward = function(x) inside(x))
+  source <- as.character(draw_graph(
+    model(),
+    input_size = c(2, 3),
+    hide_module_functions = FALSE
+  ))
+  expect_match(source, "__rsub__<BR/>")
+  expect_match(source, "__getitem__<BR/>")
+})
+
+reaches_output <- function(node) {
+  if (node$name == "output-tensor") {
+    return(TRUE)
+  }
+  some(node$children, reaches_output)
+}
+
+test_that("every torch layer passes its input on to its output", {
+  image <- torch_rand(2, 4, 8, 8)
+  row <- torch_rand(2, 4, 8)
+  layers <- list(
+    list(nn_conv1d(4, 2, 3), row),
+    list(nn_conv2d(4, 2, 3), image),
+    list(nn_conv_transpose1d(4, 2, 3), row),
+    list(nn_batch_norm1d(4), row),
+    list(nn_layer_norm(8), row),
+    list(nn_group_norm(2, 4), image),
+    list(nn_max_pool1d(2), row),
+    list(nn_avg_pool2d(2), image),
+    list(nn_adaptive_avg_pool1d(2), row),
+    list(nn_rnn(8, 3), row),
+    list(nn_rnn(8, 3, nonlinearity = "relu"), row),
+    list(nn_gru(8, 3), row),
+    list(nn_lstm(8, 3, bidirectional = TRUE), row),
+    list(nn_embedding(5, 2), torch_ones(2, 3, dtype = torch_long())),
+    list(nn_elu(), row),
+    list(nn_selu(), row),
+    list(nn_celu(), row),
+    list(nn_silu(), row),
+    list(nn_glu(), row),
+    list(nn_hardsigmoid(), row),
+    list(nn_hardtanh(), row),
+    list(nn_relu6(), row),
+    list(nn_softplus(), row),
+    list(nn_softsign(), row),
+    list(nn_softmax(2), row),
+    list(nn_log_softmax(2), row),
+    list(nn_tanh(), row),
+    list(nn_sigmoid(), row),
+    list(nn_threshold(0, 1), row),
+    list(nn_dropout(), row),
+    list(nn_unflatten(2, c(2, 2)), row),
+    list(nn_flatten(), row),
+    list(nn_upsample(scale_factor = 2), image),
+    list(nn_transformer_encoder_layer(8, 2), row)
+  )
+  for (case in layers) {
+    graph <- draw_graph(
+      nn_sequential(case[[1]]),
+      case[[2]],
+      hide_module_functions = FALSE,
+      hide_inner_tensors = FALSE,
+      depth = Inf
+    )
+    expect_true(
+      reaches_output(graph$input_nodes[[1]]),
+      label = paste(
+        "the input of",
+        class(case[[1]])[[1]],
+        "reaching its output"
+      )
+    )
+  }
+})
+
+test_that("a module first made in the forward pass isn't left with hooks", {
+  lazy <- nn_module("Lazy", forward = function(x) {
+    if (is.null(self$layer)) {
+      self$layer <- nn_linear(3, 2)
+    }
+    self$layer(x)
+  })
+  model <- lazy()
+  draw_graph(model, input_size = c(1, 3))
+  expect_length(model$children, 0)
+})
+
+test_that("a change that can't be undone doesn't keep the others from it", {
+  model <- nn_sequential(nn_batch_norm1d(2))
+  mean <- model$buffers[["0.running_mean"]]
+  before <- list(
+    torch_relu,
+    torch_tensor(1)$add,
+    get("+.torch_tensor", asNamespace("torch"))
+  )
+  stuck <- NULL
+  # As when a field can't be replaced: noted, and then neither made nor undone
+  local_mocked_bindings(hook_submodules = function(recorder, model) {
+    stuck <<- rlang::env(a = 1)
+    makeActiveBinding(
+      "b",
+      \(value) if (missing(value)) 2 else stop("read-only"),
+      stuck
+    )
+    lockBinding("a", stuck)
+    rebind(recorder, stuck, list(a = 3, b = 4))
+  })
+  expect_warning(
+    expect_error(draw_graph(model, input_size = c(3, 2)), "failed to run"),
+    "could be put back: b[.]"
+  )
+  expect_identical(stuck$a, 1)
+  expect_true(bindingIsLocked("a", stuck))
+  expect_identical(
+    list(
+      torch_relu,
+      torch_tensor(1)$add,
+      get("+.torch_tensor", asNamespace("torch"))
+    ),
+    before
+  )
+  expect_true(model$training)
+  expect_equal(
+    rlang::obj_address(model$buffers[["0.running_mean"]]),
+    rlang::obj_address(mean)
+  )
+})

@@ -1,0 +1,52 @@
+# Based on https://github.com/r-lib/actions/tree/v2/examples
+# Linux only while the repository is private: minutes on Windows and macOS
+# count 2 and 10 times. Add them when it is public.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+name: R-CMD-check
+
+permissions: read-all
+
+jobs:
+  R-CMD-check:
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+      NOT_CRAN: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - name: Install libtorch
+        run: |
+          Rscript -e 'torch::install_torch()'
+          Rscript -e 'stopifnot(torch::torch_is_installed())'
+
+      - uses: r-lib/actions/check-r-package@v2
+        with:
+          upload-snapshots: true
+          build_args: 'c("--no-manual")'
+
+      # Without torch every test would skip, and the check would pass.
+      - name: Fail if tests were skipped
+        shell: bash
+        run: |
+          out=$(find check -name 'testthat.Rout*' | head -1)
+          if [ -z "$out" ]; then echo "::error::No testthat.Rout under check/."; exit 1; fi
+          grep -E "FAIL [0-9]+ \| WARN" "$out" | tail -1
+          if ! grep -qE "SKIP 0 " "$out"; then echo "::error::Some tests were skipped."; exit 1; fi
